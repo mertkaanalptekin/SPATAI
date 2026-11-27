@@ -160,7 +160,11 @@ function renderSite() {
 }
 
 function frame() {
-  const s = state.site, cx = s.nx / 2, cy = s.ny / 2, R = Math.max(s.nx, s.ny);
+  const s = state.site, cx = s.nx / 2, cy = s.ny / 2;
+  // Step back further when the drawer leaves only part of the screen for the view.
+  const drawer = $('#drawer'), w = window.innerWidth;
+  const free = w > 900 && !drawer.classList.contains('collapsed') ? w - drawer.offsetWidth - 20 : w;
+  const R = Math.max(s.nx, s.ny) * Math.min(1.8, Math.max(1, (w / Math.max(320, free)) * 0.85));
   controls.target.copy(P(cx, cy, 0));
   camera.position.copy(P(cx - R * 0.1, cy - R * 0.95, R * 0.85));
   sun.position.copy(P(cx - 30, cy - 40, 60));
