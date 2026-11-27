@@ -150,6 +150,18 @@ The rules are pure functions in `spatai/proximity.py`, ported to `js/proximity.j
 
 `spatai/exploration.py` holds the pure functions (sight, map, frontiers, planning, interests, route order), ported to `js/exploration.js`. `js/explorer.js` runs a visitor's phases and runs in the page.
 
+## Place memory
+
+[docs/PLACE_MEMORY.md](docs/PLACE_MEMORY.md) (PM1–PM10) makes visitors remember *places* rather than metric space.
+
+- **Traces.** Each room a visitor knows has a memory strength. It grows while the visitor is in the room (0.025/s) or sees it (0.006/s), and halves every 75 s × (1 + visits). A landmark is remembered as well as its room.
+- **Forgetting.** At the start of each later run, rooms below 0.2 are forgotten: they become unknown on the visitor's map. The room it stands in, and rooms from the last 30 s, are kept.
+- **Mixing up.** Landmarks are remembered relative to a better-remembered landmark nearby, or the Entrance. Each relation is rotated (up to 35°) and stretched (up to 35%) in proportion to how weak the memory is, with at most 4 m of error per relation. Weak places drift relative to strong ones.
+- **Effects.** Interests favour what is remembered well. The route is ordered by remembered straight-line distances. A visitor heads for where it *believes* a stop is, searches if it isn't there, and corrects its belief on sight.
+- **In the page.** The map overlay tints rooms by memory strength. Misplaced landmarks show as a small ring joined to the true position. A visitor's window shows a Memory line, and the log reports forgetting, mix-ups, searches and finds.
+
+`spatai/memory.py` holds the pure functions, ported to `js/memory.js` and checked by the parity test.
+
 ## Web simulation
 
 The **Spatial AI Neighborhood** page shows the model as a full-window three.js scene. It is published with GitHub Pages at <https://mertkaanalptekin.github.io/SPATAI/>.
@@ -218,7 +230,7 @@ The power-on rule is evaluated every frame. To keep the demo readable, a display
 python3 -m unittest -v
 ```
 
-This runs the Python tests. When Node.js is installed, it also runs `tests/test_js_parity.py`, which sends the same queries through Python and the JS ports and fails on any difference: the spatial model (`tests/js/parity.mjs`), the exhibition and metrics, 40 random proximity scenarios, the movement classifier (`tests/js/movement_parity.mjs`), and random looks, map queries, interests and routes (`tests/js/exploration_parity.mjs`). `tests/test_metrics.py`, `tests/test_proximity.py`, `tests/test_movement.py` and `tests/test_exploration.py` test the specs, keyed to their requirement IDs. The parity test also runs the Node tests for the page-only code:
+This runs the Python tests. When Node.js is installed, it also runs `tests/test_js_parity.py`, which sends the same queries through Python and the JS ports and fails on any difference: the spatial model (`tests/js/parity.mjs`), the exhibition and metrics, 40 random proximity scenarios, the movement classifier (`tests/js/movement_parity.mjs`), random looks, map queries, interests and routes (`tests/js/exploration_parity.mjs`), and memory traces, forgetting, beliefs and searches (`tests/js/memory_parity.mjs`). `tests/test_metrics.py`, `tests/test_proximity.py`, `tests/test_movement.py`, `tests/test_exploration.py` and `tests/test_memory.py` test the specs, keyed to their requirement IDs. The parity test also runs the Node tests for the page-only code:
 
 ```
 node --test tests/js/spatial.test.mjs tests/js/proximity.test.mjs tests/js/movement.test.mjs

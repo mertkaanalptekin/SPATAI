@@ -275,7 +275,7 @@ def observe(walls: Walls, cmap: CognitiveMap, pos: XY, gaze: float, entities: di
     spotted = [e for e in in_view if e not in cmap.view_time]
     for e in in_view:
         cmap.view_time[e] = cmap.view_time.get(e, 0.0) + dt
-    return {"new": new, "rooms": rooms, "doors": doors, "in_view": in_view, "spotted": spotted}
+    return {"new": new, "rooms": rooms, "doors": doors, "in_view": in_view, "spotted": spotted, "visible": vis}
 
 
 def coverage(cmap: CognitiveMap) -> float:

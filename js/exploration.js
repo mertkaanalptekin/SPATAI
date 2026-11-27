@@ -186,7 +186,7 @@ export function observe(walls, cmap, pos, gaze, entities, dt = 0.25) {
   const inView = [...entities].filter(([, p]) => visSet.has(walls.cellOf(p))).map(([e]) => e).sort(cmp);
   const spotted = inView.filter((e) => !cmap.viewTime.has(e));
   for (const e of inView) cmap.viewTime.set(e, (cmap.viewTime.get(e) ?? 0) + dt);
-  return { new: fresh, rooms, doors, inView, spotted };
+  return { new: fresh, rooms, doors, inView, spotted, visible: vis };
 }
 
 export const coverage = (cmap) => cmap.seenCount / cmap.size;

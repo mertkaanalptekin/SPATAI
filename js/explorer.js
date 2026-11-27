@@ -3,6 +3,7 @@
 // positions are model (x, y) metres and angles are model radians (anticlockwise from +x).
 
 import * as X from './exploration.js';
+import * as M from './memory.js';
 import { CHECKOUT, ENTRANCE } from './exhibition.js';
 
 export const LOOK_HZ = 4;                                  // E2
@@ -13,6 +14,9 @@ const EXIT_POINT = [2.25, 15.25];       // inside the Checkout
 const START_POINT = [2.25, 4.25];       // inside the Entrance
 const ARRIVED = 0.8;                    // metres from a leg's goal that count as there
 const SCREEN_VIEW = 1.5;                // E9
+const MIXED_M = 1.0;                    // PM6, PM9: a belief this far off counts as mixed up
+const MAX_SEARCHES = 4;                 // PM6
+const RECENT_S = 30;                    // PM4: rooms reinforced this recently are never forgotten
 const AVOID_R = 1.4;                    // E10: metres kept from an agent it had to stop for
 const ESCAPE_M = 0.75;                  // E10: side-step when even the new path closes in
 
@@ -49,6 +53,27 @@ export class Explorer {
     this.avoid = null;      // E10: { me, other } while planning around an agent it yields to
     this.newRoom = false;
     this.noExit = false;    // set when it ran out of frontiers and could not plan to the Checkout
+    // Place memory (docs/PLACE_MEMORY.md)
+    this.traces = new Map();   // room → M.Trace (PM1)
+    this.belief = new Map();   // landmark → [x, y] where it believes the landmark is (PM5)
+    this.lastRoom = null;
+  }
+
+  /** PM1-PM3: how well a room (or a landmark's room) is remembered at time t. */
+  roomStrength(room, t) {
+    const tr = this.traces.get(room);
+    return tr ? M.strengthAt(tr, t) : 0;
+  }
+
+  landmarkStrength(id, t) { return this.roomStrength(this.walls.room[this.walls.cellOf(this.entities.get(id))], t); }
+
+  /** PM9: rooms remembered (of those known) and landmarks mixed up by more than MIXED_M. */
+  memoryStats(t) {
+    let remembered = 0;
+    for (const tr of this.traces.values()) if (M.strengthAt(tr, t) >= M.FORGET_BELOW) remembered++;
+    let mixed = 0;
+    for (const [id, b] of this.belief) if (dist(b, this.entities.get(id)) > MIXED_M) mixed++;
+    return { remembered, known: this.traces.size, mixed };
   }
 
   get counts() {
@@ -60,6 +85,33 @@ export class Explorer {
   /** E2-E3: look once from `pos` along `gaze`; logs discoveries and extends the trail. */
   look(pos, gaze, dt, t) {
     const o = X.observe(this.walls, this.map, pos, gaze, this.entities, dt);
+    // PM1: reinforce the room it stands in and the rooms it can see.
+    const here = this.walls.room[this.walls.cellOf(pos)];
+    let replan = false;
+    if (here) {
+      if (!this.traces.has(here)) this.traces.set(here, new M.Trace());
+      const tr = this.traces.get(here);
+      if (here !== this.lastRoom) { tr.visits += 1; this.lastRoom = here; }
+      M.reinforce(tr, t, M.IN_ROOM_RATE * dt);
+    }
+    const seenRooms = new Set();
+    for (const k of o.visible) { const r = this.walls.room[k]; if (r && r !== here) seenRooms.add(r); }
+    for (const r of seenRooms) {
+      if (!this.traces.has(r)) this.traces.set(r, new M.Trace());
+      M.reinforce(this.traces.get(r), t, M.IN_VIEW_RATE * dt);
+    }
+    // PM5-PM6: seeing a landmark puts it back where it really is.
+    for (const e of o.inView) {
+      const truth = this.entities.get(e), was = this.belief.get(e);
+      const stop = this.stops.find((s) => s.id === e && !s.done && !s.found && !s.skipped);
+      if (stop) {
+        stop.found = true;
+        replan = true;
+        if (was && dist(was, truth) > MIXED_M) this.emit('run', `finds ${e}, ${dist(was, truth).toFixed(1)} m from where it remembered`);
+      }
+      this.belief.set(e, [truth[0], truth[1]]);
+    }
+    o.replan = replan;
     for (const r of o.rooms) this.emit('discover', `discovers ${r}`);
     if (o.rooms.length) this.newRoom = true;   // E5: look around at the end of this leg
     for (const e of o.spotted) this.emit('spot', `spots ${e}`);
@@ -125,7 +177,8 @@ export class Explorer {
       } else if (leg.kind === 'reset') {
         this.run += 1;
         this.runStart = t;
-        this.startRoute(pos);
+        this.consolidate(pos, t);
+        this.startRoute(pos, t);
         dwell = 1;
       } else if (leg.kind === 'circuit' || leg.kind === 'screen') {
         const s = leg.stop;
@@ -170,6 +223,34 @@ export class Explorer {
       } else if (this.phase === 'route') {
         const s = this.stops[this.stopIndex];
         if (!s) { this.phase = 'exit'; continue; }
+        if (!s.found) {   // PM6: head for where it believes the stop is, searching if need be
+          const target = this.belief.get(s.id) ?? this.entities.get(s.id);
+          const blocked = this.blocked();
+          const k = M.nearestKnown(this.walls, this.map, blocked, target);
+          if (k !== null && dist(pos, this.walls.centre(k)) > ARRIVED && !s.searches) {
+            const wps = this.plan(pos, this.walls.centre(k));
+            if (wps) return this.go({ kind: 'seek', goal: this.walls.centre(k), stop: s }, wps, dwell, face, arrivedAt);
+          }
+          s.searches = (s.searches ?? 0) + 1;
+          if (s.searches <= MAX_SEARCHES) {
+            if (s.searches === 1) this.emit('run', `is looking for ${s.id}`);
+            // Explore towards the belief; with nothing left to explore, look around near it.
+            const f = M.searchFrontier(this.walls, this.map, pos, target, blocked);
+            let goal = f && this.walls.centre(f[0]);
+            if (!goal) {
+              const a = 2 * Math.PI * this.rng(), r = 3 + 3 * this.rng();
+              const k2 = M.nearestKnown(this.walls, this.map, blocked, [target[0] + r * Math.cos(a), target[1] + r * Math.sin(a)]);
+              goal = k2 !== null ? this.walls.centre(k2) : null;
+            }
+            const wps = goal && this.plan(pos, goal);
+            if (wps) return this.go({ kind: 'seek', goal, stop: s }, wps, Math.max(dwell, 1), face, arrivedAt);
+          }
+          if (this.avoid) { this.avoid = null; s.searches -= 1; continue; }
+          this.emit('run', `cannot find ${s.id}`);
+          s.skipped = true;
+          this.stopIndex += 1;
+          continue;
+        }
         if (s.kind === 'screen') {
           const sc = this.screens.get(s.id);
           const goal = [sc.xy[0] + SCREEN_VIEW * sc.forward[0], sc.xy[1] + SCREEN_VIEW * sc.forward[1]];
@@ -185,6 +266,7 @@ export class Explorer {
         }
         if (this.avoid) { this.avoid = null; continue; }
         this.emit('run', `cannot reach ${s.id}, skips it`);
+        s.skipped = true;
         this.stopIndex += 1;
       }
     }
@@ -234,25 +316,41 @@ export class Explorer {
   }
 
   /** E8: pick the interests and the shortest order through them, ending at the Checkout. */
-  startRoute(pos) {
-    const ids = X.chooseInterests(this.map.viewTime, this.taste, this.visits);
-    const goals = ids.map((id) => {
-      if (this.screens.has(id)) { const s = this.screens.get(id); return [s.xy[0] + SCREEN_VIEW * s.forward[0], s.xy[1] + SCREEN_VIEW * s.forward[1]]; }
-      return X.viewpoint(this.walls, this.map, this.blocked(), this.artworks.get(id), pos) ?? this.artworks.get(id);
-    });
-    const points = [pos, ...goals, EXIT_POINT];
-    const blocked = this.blocked();
-    const d = points.map((p) => {
-      const { dist: dd } = X.distances(this.walls, this.map, this.walls.cellOf(p), blocked);
-      return points.map((q) => dd[this.walls.cellOf(q)]);
-    });
+  startRoute(pos, t = 0) {
+    // PM7: what it remembers well is what it wants to see again.
+    const weighted = new Map([...this.map.viewTime].map(([e, v]) => [e, v * this.landmarkStrength(e, t)]));
+    const ids = X.chooseInterests(weighted, this.taste, this.visits);
+    // PM7: ordered by straight lines between where it believes the stops are.
+    const points = [pos, ...ids.map((id) => this.belief.get(id) ?? this.entities.get(id)), EXIT_POINT];
+    const d = points.map((p) => points.map((q) => dist(p, q)));
     const [order] = ids.length ? X.orderRoute(d) : [[]];
-    this.stops = order.map((i) => ({ id: ids[i - 1], kind: this.screens.has(ids[i - 1]) ? 'screen' : 'artwork', done: false }));
+    this.stops = order.map((i) => ({ id: ids[i - 1], kind: this.screens.has(ids[i - 1]) ? 'screen' : 'artwork', done: false, found: false, searches: 0 }));
     this.stopIndex = 0;
     this.phase = 'route';
     this.emit('run', this.stops.length
       ? `starts run ${this.run}: ${this.stops.map((s) => s.id).join(' → ')}`
       : `starts run ${this.run} with nothing in mind`);
+  }
+
+  /** PM4-PM5: between runs, forget weak rooms and rebuild where landmarks are believed to be. */
+  consolidate(pos, t) {
+    // PM4: never the room it stands in, nor one it has been in or seen in the last RECENT_S.
+    const keep = new Set([...this.traces].filter(([, tr]) => t - tr.last < RECENT_S).map(([r]) => r));
+    const here = this.walls.room[this.walls.cellOf(pos)];
+    if (here) keep.add(here);
+    const gone = M.toForget(this.traces, t, keep)
+      .filter((r) => this.map.rooms.includes(r));
+    if (gone.length) {
+      M.forgetRooms(this.walls, this.map, gone);
+      this.blockedCache = null;
+      this.emit('run', `has forgotten ${gone.join(', ')}`);
+    }
+    const truth = new Map([...this.map.viewTime.keys()].map((e) => [e, this.entities.get(e)]));
+    const strength = new Map([...truth.keys()].map((e) => [e, this.landmarkStrength(e, t)]));
+    const noise = new Map([...truth.keys()].map((e) => [e, [2 * this.rng() - 1, 2 * this.rng() - 1]]));
+    this.belief = M.believedPositions(truth, strength, noise, START_POINT);
+    const mixed = [...this.belief].map(([e, b]) => [e, dist(b, truth.get(e))]).filter(([, d]) => d > MIXED_M).sort((a, b) => b[1] - a[1]);
+    if (mixed.length) this.emit('run', `mixes up ${mixed.slice(0, 3).map(([e, d]) => `${e} (${d.toFixed(1)} m)`).join(', ')}${mixed.length > 3 ? ` and ${mixed.length - 3} more` : ''}`);
   }
 
   /** E12: head for the Checkout now, if this visitor has seen it. */
@@ -266,7 +364,8 @@ export class Explorer {
 
   /** The route still ahead, for drawing: [{ id, xy, done }]. */
   routeAhead() {
-    return this.stops.map((s) => ({ id: s.id, xy: this.entities.get(s.id), done: s.done }));
+    // PM9: a stop not yet found is drawn where the visitor believes it is.
+    return this.stops.map((s) => ({ id: s.id, xy: s.done || s.found ? this.entities.get(s.id) : (this.belief.get(s.id) ?? this.entities.get(s.id)), done: s.done }));
   }
 }
 

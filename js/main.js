@@ -835,7 +835,9 @@ class Visitor {
     this.lookClock += dt;
     if (this.lookClock < 1 / LOOK_HZ) return;
     this.lookClock = Math.min(this.lookClock - 1 / LOOK_HZ, 1 / LOOK_HZ);
-    this.explorer.look(this.xy(), this.gaze, 1 / LOOK_HZ, simTime);
+    const o = this.explorer.look(this.xy(), this.gaze, 1 / LOOK_HZ, simTime);
+    // PM6: a stop it was looking for came into view: go to it now.
+    if (o.replan && !this.mode && !this.anchored && !this.dragging) this.pickTarget();
   }
 
   /** Copy the scene state into the model record the location queries read. */
@@ -1708,6 +1710,8 @@ function updateMapOverlay() {
   const ex = v.explorer, seen = ex.map.seen, c = v.body.material.color;
   const [r, g, b] = [c.r, c.g, c.b].map((x) => Math.round(Math.min(1, x) * 255));
   const frontier = ex.phase === 'explore';
+  // PM9: the better a room is remembered, the stronger its tint.
+  const roomAlpha = new Map([...ex.traces.keys()].map((room) => [room, Math.round(12 + 50 * ex.roomStrength(room, simTime))]));
   for (let k = 0; k < fogW * fogH; k++) {
     const o = k * 4;
     if (!seen[k]) { fogData[o] = 9; fogData[o + 1] = 11; fogData[o + 2] = 15; fogData[o + 3] = 190; continue; }
@@ -1717,7 +1721,7 @@ function updateMapOverlay() {
       edge = (i + 1 < fogW && !seen[k + 1] && !VISITOR_WALLS.blockE[k]) || (i > 0 && !seen[k - 1] && !VISITOR_WALLS.blockE[k - 1])
         || (j + 1 < fogH && !seen[k + fogW] && !VISITOR_WALLS.blockN[k]) || (j > 0 && !seen[k - fogW] && !VISITOR_WALLS.blockN[k - fogW]);
     }
-    fogData[o] = r; fogData[o + 1] = g; fogData[o + 2] = b; fogData[o + 3] = edge ? 120 : 34;
+    fogData[o] = r; fogData[o + 1] = g; fogData[o + 2] = b; fogData[o + 3] = edge ? 120 : (roomAlpha.get(VISITOR_WALLS.room[k]) ?? 34);
   }
   fogTex.needsUpdate = true;
 
@@ -1738,6 +1742,16 @@ function updateMapOverlay() {
       const a0 = (i / 20) * Math.PI * 2, a1 = ((i + 1) / 20) * Math.PI * 2;
       seg([xy[0] + rr * Math.cos(a0), xy[1] + rr * Math.sin(a0)], [xy[0] + rr * Math.cos(a1), xy[1] + rr * Math.sin(a1)]);
     }
+  }
+  // PM9: where it believes a landmark is, when that is off: a small ring joined to the truth.
+  for (const [id, bxy] of ex.belief) {
+    const txy = ex.entities.get(id);
+    if (Math.hypot(bxy[0] - txy[0], bxy[1] - txy[1]) <= 0.3) continue;
+    for (let i = 0; i < 12; i++) {
+      const a0 = (i / 12) * Math.PI * 2, a1 = ((i + 1) / 12) * Math.PI * 2;
+      seg([bxy[0] + 0.3 * Math.cos(a0), bxy[1] + 0.3 * Math.sin(a0)], [bxy[0] + 0.3 * Math.cos(a1), bxy[1] + 0.3 * Math.sin(a1)]);
+    }
+    seg(bxy, txy);
   }
   knownMarks.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
 
@@ -1979,9 +1993,11 @@ function explorationSummary(v) {
   let html = `<div class="ex-line"><b>Run ${ex.run}</b> · ${phase} · ${pct}% seen</div>
     <div class="bar ex-bar"><i style="width:${pct}%"></i></div>
     <div class="ex-counts">rooms ${c.rooms}/${PLAN.rooms.size} · artworks ${c.artworks}/${PLAN.artworks.size} · screens ${c.screens}/${SCREEN_INFO.size}</div>`;
+  const mem = ex.memoryStats(simTime);   // PM9
+  if (mem.known) html += `<div class="ex-counts">memory: ${mem.remembered}/${mem.known} rooms remembered${mem.mixed ? ` · <span class="warn">${mem.mixed} mixed up</span>` : ''}</div>`;
   if (ex.stops.length && (ex.phase === 'route' || ex.phase === 'exit')) {
     html += `<div class="ex-route">${ex.stops.map((st, i) =>
-      `<span class="${st.done ? 'done' : i === ex.stopIndex ? 'now' : ''}">${st.done ? '✓' : i + 1} ${esc(st.id)}</span>`).join('<i>→</i>')}</div>`;
+      `<span class="${st.done || st.skipped ? 'done' : i === ex.stopIndex ? 'now' : ''}">${st.done ? '✓' : st.skipped ? '✗' : i + 1} ${esc(st.id)}${!st.done && i === ex.stopIndex && !st.found ? ' (looking)' : ''}</span>`).join('<i>→</i>')}</div>`;
   }
   return html;
 }

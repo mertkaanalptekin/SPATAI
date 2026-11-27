@@ -505,3 +505,93 @@ class JsExplorationParityTests(unittest.TestCase):
         self.assertTrue(any(s.get("next") for r in py["runs"] for s in r["steps"]))
         self.assertTrue(any(s.get("keepout") for r in py["runs"] for s in r["steps"]))
         self.assertTrue(any(s.get("smooth") and len(s["smooth"]) > 1 for r in py["runs"] for s in r["steps"]))
+
+
+def _memory_spec(seed=8):
+    import random
+
+    from spatai.exhibition import build_exhibition
+
+    rng = random.Random(seed)
+    world, _, plan = build_exhibition()
+    ents = {n: [l.to_world().x, l.to_world().y] for n, l in plan.artworks.items()}
+    for d in world.displays.values():
+        w = d.position.to_world()
+        ents[d.display_id] = [w.x, w.y]
+    traces = []
+    for _ in range(30):
+        t, ops = 0.0, []
+        for _ in range(25):
+            t += rng.uniform(0, 40)
+            ops.append([t, rng.choice([None, 0.0, 0.01, 0.1, rng.uniform(0, 0.5)])])
+        traces.append(ops)
+    rooms = sorted(plan.rooms)
+    forget_traces = {r: [rng.uniform(0, 1), rng.randint(0, 3), rng.uniform(0, 100)] for r in rooms}
+    beliefs = []
+    for _ in range(25):
+        ids = rng.sample(sorted(ents), rng.randint(1, len(ents)))
+        beliefs.append({"true": {e: ents[e] for e in ids},
+                        "strength": {e: rng.choice([0.0, 0.5, 1.0, rng.uniform(0, 1)]) for e in ids},
+                        "noise": {e: [rng.uniform(-1, 1), rng.uniform(-1, 1)] for e in ids if rng.random() < 0.9},
+                        "origin": [2.25, 4.25]})
+    maps = []
+    for _ in range(4):
+        looks = [{"pos": [rng.uniform(0.5, 43.5), rng.uniform(0.5, 18.5)], "gaze": rng.uniform(-3.2, 3.2)} for _ in range(40)]
+        maps.append({"looks": looks, "forget": rng.sample(rooms, rng.randint(0, 5)), "keep": [rng.randrange(88 * 38) for _ in range(30)],
+                     "targets": [[rng.uniform(0, 44), rng.uniform(0, 19)] for _ in range(6)]})
+    return {"traces": traces, "forgetTraces": forget_traces, "forgetAt": 150.0, "keep": rooms[:2],
+            "beliefs": beliefs, "maps": maps}
+
+
+def _memory_py(spec):
+    from spatai import exploration as X
+    from spatai import memory as M
+    from spatai.exhibition import build_floorplan
+
+    walls = X.build_walls(build_floorplan())
+    out = {"traces": [], "beliefs": [], "maps": []}
+    for ops in spec["traces"]:
+        tr, seq = M.Trace(), []
+        for t, amount in ops:
+            if amount is None:
+                seq.append(M.strength_at(tr, t))
+            else:
+                M.reinforce(tr, t, amount)
+                if amount > 0.05:
+                    tr.visits += 1
+                seq.append(tr.strength)
+        out["traces"].append(seq)
+    traces = {r: M.Trace(s, v, l) for r, (s, v, l) in spec["forgetTraces"].items()}
+    out["toForget"] = M.to_forget(traces, spec["forgetAt"], frozenset(spec["keep"]))
+    for b in spec["beliefs"]:
+        bel = M.believed_positions({k: tuple(v) for k, v in b["true"].items()}, b["strength"],
+                                   {k: tuple(v) for k, v in b["noise"].items()}, tuple(b["origin"]))
+        out["beliefs"].append({k: list(v) for k, v in bel.items()})
+    for m in spec["maps"]:
+        cmap = X.new_map(walls)
+        for s in m["looks"]:
+            X.observe(walls, cmap, tuple(s["pos"]), s["gaze"], {})
+        forgotten = M.forget_rooms(walls, cmap, m["forget"], frozenset(m["keep"]))
+        blocked = bytearray(cmap.size)
+        pos = tuple(m["looks"][-1]["pos"])
+        out["maps"].append({
+            "forgotten": forgotten, "rooms": cmap.rooms, "doors": cmap.doors, "seenCount": cmap.seen_count,
+            "search": [(lambda r: list(r) if r else None)(M.search_frontier(walls, cmap, pos, tuple(t), blocked)) for t in m["targets"]],
+            "near": [M.nearest_known(walls, cmap, blocked, tuple(t)) for t in m["targets"]],
+        })
+    return out
+
+
+@unittest.skipUnless(NODE, "Node.js not installed")
+class JsMemoryParityTests(unittest.TestCase):
+    assertSame = JsParityTests.assertSame
+
+    def test_memory_agrees(self):
+        spec = _memory_spec()
+        py = _memory_py(spec)
+        proc = subprocess.run([NODE, str(ROOT / "tests" / "js" / "memory_parity.mjs")], input=json.dumps(spec),
+                              capture_output=True, text=True, check=True, timeout=120)
+        self.assertSame(py, json.loads(proc.stdout), "memory")
+        self.assertTrue(py["toForget"], "some rooms are forgotten")
+        self.assertTrue(any(m["forgotten"] for m in py["maps"]))
+        self.assertTrue(any(s for m in py["maps"] for s in m["search"]))

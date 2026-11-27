@@ -23,7 +23,7 @@ process.stdin.on('end', () => {
     const cmap = X.newMap(walls);
     const steps = [];
     for (const s of run) {
-      const o = X.observe(walls, cmap, s.pos, s.gaze, entities);
+      const { visible, ...o } = X.observe(walls, cmap, s.pos, s.gaze, entities);   // visible: checked via visibleCells
       const rec = { obs: o, coverage: X.coverage(cmap) };
       if (s.query) {
         const blocked = X.keepout(walls, cmap, artworks);
