@@ -39,7 +39,7 @@ Visitors used to know the whole building: they were routed through the doors on 
   - **Screen:** the visitor stands 1.5 m in front of it for 4 s, which can switch it on.
 
   A stop reached counts as a visit (E8).
-- **E10. Interruptions.** The proximity rules still apply. After a personal-space stop or an artwork step-back, the visitor plans again from where it stands. If it is still blocked after 2 s, an explorer picks another frontier, and a visitor on a route plans its current leg again.
+- **E10. Interruptions.** The proximity rules still apply. After a personal-space stop or an artwork step-back, the visitor plans again from where it stands. If it is still blocked after 2 s, it plans its leg again around that agent (keeping 1.4 m from it on its side). If even the new path would start by closing in, it first side-steps 0.75 m away from the agent, in the clear direction closest to where it is going.
 
 ## In the page (E11–E14)
 

@@ -21,7 +21,7 @@ import { walk } from './metrics.js';
 import { initMetrics } from './metrics-panel.js';
 import { MovementTracker, PREPOSITIONS, PREP_STYLE, SAMPLE_HZ, describe } from './movement.js';
 import { CELL, buildWalls } from './exploration.js';
-import { Explorer, LOOK_AROUND, LOOK_HZ, LOOK_PERIOD, PHASE_LABEL } from './explorer.js';
+import { EXIT_POINT, Explorer, LOOK_AROUND, LOOK_HZ, LOOK_PERIOD, PHASE_LABEL } from './explorer.js';
 import {
   ARTWORK_DISTANCE_M, ArtworkGuard, PERSONAL_SPACE_M, REPLAN_AFTER_S, STAFF_STANDOFF_M, yields,
 } from './proximity.js';
@@ -674,7 +674,7 @@ class Visitor {
       this.face = res.face;
       this.waypoints = res.waypoints.map(([x, y]) => worldXYToThree(x, y));
       this.target.copy(this.waypoints.length ? this.waypoints.shift() : this.Position);
-      return;
+      return res;
     }
     // Visitors are drawn to displays now and then, which is what exercises the rule.
     const goal = new THREE.Vector3();
@@ -774,7 +774,16 @@ class Visitor {
         const me = [this.Position.x + CX, CY - this.Position.z];
         const other = [this.stopFor.Position.x + CX, CY - this.stopFor.Position.z];
         for (let tries = 0; tries < 8; tries++) {
-          if (this.explorer) { this.pickTarget(this.stopFor); this.pause = 0; break; }   // E10: plan around the agent
+          if (this.explorer) {   // E10: plan around the agent; keep the dwell only if that call completed a stop
+            if (!this.pickTarget(this.stopFor).arrived) this.pause = 0;
+            // Still closing in from this close? Side-step away from it first, then carry on.
+            const leg = [this.target.x - this.Position.x, -(this.target.z - this.Position.z)];
+            if (yields(this.User_ID, me, leg, this.stopFor.User_ID, other, [this.stopFor.intent.x, -this.stopFor.intent.z])) {
+              const p = this.explorer.escapeFrom(me, other, leg);
+              if (p) { this.waypoints.unshift(this.target.clone()); this.target.copy(worldXYToThree(p[0], p[1])); }
+            }
+            break;
+          }
           this.pickTarget();
           const leg = [this.target.x - this.Position.x, -(this.target.z - this.Position.z)];
           if (!yields(this.User_ID, me, leg, this.stopFor.User_ID, other, [this.stopFor.intent.x, -this.stopFor.intent.z])) break;
@@ -1738,7 +1747,7 @@ function updateMapOverlay() {
   if (stops.length) {
     line.push(v.xy());
     for (const s of stops) if (!s.done) line.push(s.xy);
-    line.push([2.25, 15.25]);
+    line.push(EXIT_POINT);
   }
   routeLine.geometry.setFromPoints(line.map(([x, y]) => worldXYToThree(x, y, 0.08)));
   routeLine.computeLineDistances();
@@ -1985,7 +1994,7 @@ function renderWindow(w, full = false) {
     if (e.kind === 'visitor') {
       details = `<div class="attrs">${attrRow('Position', 'Position')}${attrRow('Velocity', 'Velocity')}${attrRow('Dwell_Time', 'Dwell_Time')}${
         attrRow('Role', 'Role')}${attrRow('Place', 'Place', true)}${attrRow('Proximity', 'Prox', true)}${attrRow('Zone', 'rel', true)}${attrRow('Nearest screen', 'ctx', true)}</div>
-        <div class="btns">${e.explorer ? '<button data-action="finish-exploring">Finish exploring</button><button data-action="forget-map">Forget the map</button>' : ''}<button data-action="remove-visitor" class="danger">Remove</button></div>`;
+        <div class="btns">${e.explorer && !e.anchored ? '<button data-action="finish-exploring">Finish exploring</button><button data-action="forget-map">Forget the map</button>' : ''}<button data-action="remove-visitor" class="danger">Remove</button></div>`;
     } else if (e.kind === 'zone') {
       details = `<div class="attrs">${attrRow('Occupancy', 'Occupancy')}${attrRow('Ambient_Light', 'Ambient_Light')}${attrRow('Boundary', 'Boundary', true)}</div>
         <div class="bar" data-field="occBar"><i></i></div>
@@ -2165,6 +2174,14 @@ let movementForAll = false;
 let ringsForAll = false;
 let simSpeed = 1;          // E14
 
+/** Drop the current leg so the visitor plans again, unless a guard order (step back) is running. */
+function replanNow(v) {
+  if (v.mode) return;   // a step back or call finishes first; it plans again after that
+  v.waypoints = [];
+  v.target.copy(v.Position);
+  v.pause = 0;
+}
+
 function contextZone() {
   if (!selected) return null;
   if (selected.kind === 'zone') return selected;
@@ -2244,15 +2261,15 @@ const actions = {
   'finish-exploring'() {
     const v = selected?.kind === 'visitor' ? selected : null;
     if (!v?.explorer) return;
-    if (v.explorer.finishExploring()) { v.waypoints = []; v.target.copy(v.Position); v.pause = 0; }
-    else log(`${esc(v.User_ID)} has not explored ${v.explorer.phase === 'explore' ? 'the Checkout yet' : 'on this run'}`, 'warn', [v.User_ID]);
+    if (v.explorer.finishExploring()) replanNow(v);
+    else log(`${esc(v.User_ID)} ${v.explorer.phase === 'explore' ? 'has not seen the Checkout yet' : 'is not exploring right now'}`, 'warn', [v.User_ID]);
   },
   'forget-map'() {
     const v = selected?.kind === 'visitor' ? selected : null;
     if (!v?.explorer) return;
     v.explorer.forget(simTime);
     v.explorer.look(v.xy(), v.gaze, 0, simTime);
-    v.waypoints = []; v.target.copy(v.Position); v.pause = 0;
+    replanNow(v);
     log(`<b>${esc(v.User_ID)}</b> forgets its map and starts exploring again`, 'run', [v.User_ID]);
   },
   speed(btn) {

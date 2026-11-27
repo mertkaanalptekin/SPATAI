@@ -125,6 +125,11 @@ class PlanningTests(unittest.TestCase):
         self.assertLess(len(legs), len(cells))
         self.assertEqual(legs[-1], WALLS.centre(goal))
 
+    def test_clear_line(self):
+        self.assertTrue(X.clear_line(WALLS, self.cmap, (2.0, 4.0), (6.0, 4.0)), "through the entry door")
+        self.assertFalse(X.clear_line(WALLS, self.cmap, (2.0, 6.5), (6.0, 6.5)), "through the Entrance wall")
+        self.assertFalse(X.clear_line(WALLS, self.cmap, (7.0, 4.0), (30.0, 4.0)), "into unseen cells")
+
     def test_unknown_cells_are_not_walked(self):
         far = WALLS.cell_of((30.25, 4.25))
         self.assertIsNone(X.path_cells(WALLS, self.cmap, (2.0, 4.0), far, NONE))

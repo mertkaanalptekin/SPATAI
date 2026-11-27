@@ -359,10 +359,13 @@ def frontiers(walls: Walls, cmap: CognitiveMap, blocked: bytearray) -> list[int]
     return out
 
 
-def next_frontier(walls: Walls, cmap: CognitiveMap, pos: XY, heading: float, blocked: bytearray):
-    """E5: the reachable frontier with the lowest path length plus turning cost, or None."""
-    start = walls.cell_of(pos)
-    dist, _ = distances(walls, cmap, start, blocked)
+def next_frontier(walls: Walls, cmap: CognitiveMap, pos: XY, heading: float, blocked: bytearray, dist=None):
+    """E5: the reachable frontier with the lowest path length plus turning cost, or None.
+
+    `dist` may be distances() from the agent's cell, already computed with the same `blocked`.
+    """
+    if dist is None:
+        dist, _ = distances(walls, cmap, walls.cell_of(pos), blocked)
     hx, hy = math.cos(heading), math.sin(heading)
     best = None
     for k in frontiers(walls, cmap, blocked):
@@ -389,6 +392,11 @@ def path_cells(walls: Walls, cmap: CognitiveMap, pos: XY, goal: int, blocked: by
         cells.append(prev[cells[-1]])
     cells.reverse()
     return cells, dist[goal]
+
+
+def clear_line(walls: Walls, cmap: CognitiveMap, p: XY, q: XY) -> bool:
+    """E10: whether the straight line p -> q crosses no wall and stays in seen cells."""
+    return _trace(walls, p, q, lambda c: bool(cmap.seen[c]))
 
 
 def smooth(walls: Walls, cmap: CognitiveMap, pos: XY, cells: list[int], blocked: bytearray) -> list[XY]:

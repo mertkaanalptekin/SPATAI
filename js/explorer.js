@@ -14,6 +14,7 @@ const START_POINT = [2.25, 4.25];       // inside the Entrance
 const ARRIVED = 0.8;                    // metres from a leg's goal that count as there
 const SCREEN_VIEW = 1.5;                // E9
 const AVOID_R = 1.4;                    // E10: metres kept from an agent it had to stop for
+const ESCAPE_M = 0.75;                  // E10: side-step when even the new path closes in
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const fmtDuration = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`);
@@ -47,6 +48,7 @@ export class Explorer {
     this.blockedCache = null;
     this.avoid = null;      // E10: { me, other } while planning around an agent it yields to
     this.newRoom = false;
+    this.noExit = false;    // set when it ran out of frontiers and could not plan to the Checkout
   }
 
   get counts() {
@@ -140,21 +142,31 @@ export class Explorer {
 
     for (let tries = 0; tries < 8 && !this.leg; tries++) {
       if (this.phase === 'explore') {
-        const f = X.nextFrontier(this.walls, this.map, pos, heading, this.blocked());
+        // One Dijkstra serves both the frontier choice and the path to it.
+        const blocked = this.blocked(), start = this.walls.cellOf(pos);
+        const { dist, prev } = X.distances(this.walls, this.map, start, blocked);
+        const f = X.nextFrontier(this.walls, this.map, pos, heading, blocked, dist);
         if (f) {
+          const cells = [f[0]];
+          while (cells[cells.length - 1] !== start) cells.push(prev[cells[cells.length - 1]]);
+          cells.reverse();
           const goal = this.walls.centre(f[0]);
-          const wps = this.plan(pos, goal);
-          if (wps) return this.go({ kind: 'frontier', goal }, wps, dwell, face);
+          const wps = X.smooth(this.walls, this.map, pos, cells, blocked);
+          wps.push(goal);
+          this.noExit = false;
+          return this.go({ kind: 'frontier', goal }, wps, dwell, face, arrivedAt);
         }
         if (this.avoid) { this.avoid = null; continue; }   // nothing around it: plan as usual
+        if (this.noExit) break;   // nothing to explore and no way out known: stand and look
         this.emit('run', `has mapped the exhibition (run ${this.run}, ${fmtDuration(t - this.runStart)}, ${Math.round(X.coverage(this.map) * 100)}% seen)`);
         this.phase = 'exit';
       } else if (this.phase === 'exit' || this.phase === 'reset') {
         const goal = this.phase === 'exit' ? EXIT_POINT : START_POINT;
         const wps = this.plan(pos, goal);
-        if (wps) return this.go({ kind: this.phase, goal }, wps, dwell, face);
+        if (wps) { this.noExit = false; return this.go({ kind: this.phase, goal }, wps, dwell, face, arrivedAt); }
         if (this.avoid) { this.avoid = null; continue; }
-        this.phase = 'explore';   // it does not know the way yet: keep exploring
+        this.noExit = true;       // it does not know the way yet: keep exploring
+        this.phase = 'explore';
       } else if (this.phase === 'route') {
         const s = this.stops[this.stopIndex];
         if (!s) { this.phase = 'exit'; continue; }
@@ -162,26 +174,46 @@ export class Explorer {
           const sc = this.screens.get(s.id);
           const goal = [sc.xy[0] + SCREEN_VIEW * sc.forward[0], sc.xy[1] + SCREEN_VIEW * sc.forward[1]];
           const wps = this.map.seen[this.walls.cellOf(goal)] ? this.plan(pos, goal) : null;
-          if (wps) return this.go({ kind: 'screen', goal, stop: s }, wps, dwell, face);
+          if (wps) return this.go({ kind: 'screen', goal, stop: s }, wps, dwell, face, arrivedAt);
         } else if (arrivedAt === 'view') {
           const wps = this.circuit(pos, this.artworks.get(s.id));
-          return this.go({ kind: 'circuit', goal: wps[wps.length - 1], stop: s }, wps, dwell, face);
+          return this.go({ kind: 'circuit', goal: wps[wps.length - 1], stop: s }, wps, dwell, face, arrivedAt);
         } else {
           const goal = X.viewpoint(this.walls, this.map, this.blocked(), this.artworks.get(s.id), pos);
           const wps = goal && this.plan(pos, goal);
-          if (wps) return this.go({ kind: 'view', goal, stop: s }, wps, dwell, face);
+          if (wps) return this.go({ kind: 'view', goal, stop: s }, wps, dwell, face, arrivedAt);
         }
         if (this.avoid) { this.avoid = null; continue; }
         this.emit('run', `cannot reach ${s.id}, skips it`);
         this.stopIndex += 1;
       }
     }
-    return { waypoints: [], dwell: Math.max(dwell, 1), face };
+    return { waypoints: [], dwell: Math.max(dwell, 1), face, arrived: !!arrivedAt };
   }
 
-  go(leg, waypoints, dwell, face) {
+  /** `arrived`: this call completed the previous leg (its dwell belongs to that arrival). */
+  go(leg, waypoints, dwell, face, arrivedAt) {
     this.leg = leg;
-    return { waypoints, dwell, face };
+    return { waypoints, dwell, face, arrived: !!arrivedAt };
+  }
+
+  /**
+   * E10: a point ESCAPE_M away from an agent it is too close to, in a clear direction that does not
+   * close in on that agent, keeping as much of `toward` (its planned direction) as it can; or null.
+   */
+  escapeFrom(pos, other, toward) {
+    const ax = pos[0] - other[0], ay = pos[1] - other[1], n = Math.hypot(ax, ay) || 1;
+    const tn = Math.hypot(toward[0], toward[1]) || 1;
+    let best = null;
+    for (const deg of [0, 30, -30, 60, -60]) {   // all clearly away (cos ≥ 0.5)
+      const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+      const dx = (ax * c - ay * s) / n, dy = (ax * s + ay * c) / n;
+      const p = [pos[0] + ESCAPE_M * dx, pos[1] + ESCAPE_M * dy];
+      if (!X.clearLine(this.walls, this.map, pos, p)) continue;
+      const score = (dx * toward[0] + dy * toward[1]) / tn;
+      if (!best || score > best[1]) best = [p, score];
+    }
+    return best && best[0];
   }
 
   /** E9 / M7: part of a circle around an artwork, 120-240 degrees at VIEW_DISTANCE, in its room. */

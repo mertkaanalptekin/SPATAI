@@ -298,8 +298,9 @@ export function frontiers(walls, cmap, blocked) {
 }
 
 /** E5: [cell, cost] of the reachable frontier with the lowest path length + turning cost, or null. */
-export function nextFrontier(walls, cmap, pos, heading, blocked) {
-  const { dist } = distances(walls, cmap, walls.cellOf(pos), blocked);
+export function nextFrontier(walls, cmap, pos, heading, blocked, dist = null) {
+  // `dist` may be distances() from the agent's cell, already computed with the same `blocked`.
+  if (dist === null) dist = distances(walls, cmap, walls.cellOf(pos), blocked).dist;
   const hx = Math.cos(heading), hy = Math.sin(heading);
   let best = null;
   for (const k of frontiers(walls, cmap, blocked)) {
@@ -322,6 +323,11 @@ export function pathCells(walls, cmap, pos, goal, blocked) {
   const cells = [goal];
   while (cells[cells.length - 1] !== start) cells.push(prev[cells[cells.length - 1]]);
   return [cells.reverse(), dist[goal]];
+}
+
+/** E10: whether the straight line p → q crosses no wall and stays in seen cells. */
+export function clearLine(walls, cmap, p, q) {
+  return trace(walls, p, q, (c) => !!cmap.seen[c]);
 }
 
 /** E4: straight legs that stay in seen, unblocked cells. */
