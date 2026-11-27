@@ -347,12 +347,12 @@ export function smooth(walls, cmap, pos, cells, blocked) {
 }
 
 /** E9: a seen, unblocked spot VIEW_DISTANCE from an artwork, in its room, nearest `origin`. */
-export function viewpoint(walls, cmap, blocked, art, origin) {
+export function viewpoint(walls, cmap, blocked, art, origin, radius = VIEW_DISTANCE) {
   const room = walls.room[walls.cellOf(art)];
   let best = null;
   for (let k = 0; k < 8; k++) {
     const a = (k * Math.PI) / 4;
-    const p = [art[0] + VIEW_DISTANCE * Math.cos(a), art[1] + VIEW_DISTANCE * Math.sin(a)];
+    const p = [art[0] + radius * Math.cos(a), art[1] + radius * Math.sin(a)];
     const c = walls.cellOf(p);
     if (!cmap.seen[c] || blocked[c] || walls.room[c] !== room) continue;
     const d = Math.sqrt((p[0] - origin[0]) ** 2 + (p[1] - origin[1]) ** 2);

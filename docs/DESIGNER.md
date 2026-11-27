@@ -1,0 +1,170 @@
+# Exhibition designer: spec
+
+A tool that designs exhibition layouts from the behaviour the simulation models. A layout is "emerged" inside a given building shell by growing galleries for an exhibition program, then walking simulated visitors through it (EXPLORATION.md, PLACE_MEMORY.md) and refining the galleries until the pieces that matter most are perceived and remembered best. Requirements carry IDs (**D1**, **D2**, …), which the code and tests cite.
+
+This lives on the branch `claude/exhibition-designer`; the simulation stays on `claude/gifted-hypatia-az4tew`. The designer is `designer.html`; the simulation page (`index.html`) is unchanged and links to it.
+
+## Brief (as given)
+
+1. The simulation should run inside predetermined 3D models of potential exhibition spaces (Rhino or Blender). If none is imported, offer a set of mock-up spaces.
+2. If an exhibition needs a linear narrative, the space must provide it through connected sequential galleries.
+3. Certain pieces (a fan favourite or a very popular installation) get specialised galleries, designed for how visitors perceive them.
+4. The design is based on how visitors actually explore and perceive the space: each gallery "emerges" to give the best spatial experience, following the priorities assigned to galleries, parts or pieces.
+5. Every piece can be specified by its dimensions. Anything unspecified gets a default or random value.
+6. A finished space can be exported as a 3D file (.3dm, .obj) and as a CAD drawing with industry-standard layers.
+
+## Site (D1–D4)
+
+- **D1. Site model.** A site is a building shell reduced to what the layout needs:
+  - a 1 m grid mask of usable floor;
+  - a clear height;
+  - an entrance and an exit cell on the boundary;
+  - optional *cuts*: grid edges that must stay walls (e.g. so a ring building is walked round, not straight across).
+- **D2. Mock-up sites,** used when nothing is imported. Each has an entrance and an exit.
+
+  | Site | Size | Entrance → exit |
+  | --- | --- | --- |
+  | **Long Hall** | 48 × 14 m, h 4.5 m | west end → east end |
+  | **Square Loft** | 32 × 32 m, h 6 m | south side, both ends |
+  | **L-Wing** | 40 × 14 m arm and a 14 × 26 m leg, h 4.5 m | arm end → leg end |
+  | **Courtyard Ring** | 36 × 30 m around a 16 × 12 m void, h 5 m | south side, either side of a cut |
+
+- **D3. Importing a model.**
+  - **.obj** (Blender, Rhino and most tools export it) and **.3dm** (Rhino; read with rhino3dm.js) are accepted.
+  - The user chooses the up axis (Y for Blender's default OBJ export, Z for Rhino) and the unit (m, cm, mm, ft).
+  - The floor footprint is every triangle within 0.3 m of the lowest level, rasterised onto the 1 m grid. If there are none, all geometry is projected to the floor.
+  - The clear height is the model's height, capped to 3–12 m.
+  - The entrance and exit default to the boundary cells nearest the model's minimum and maximum x; the user can move them by clicking the boundary.
+- **D4.** The site and its source file name are shown in the 3D view. The imported mesh is drawn faintly, so the layout can be checked against it.
+
+## Exhibition program (D5–D8)
+
+- **D5. Pieces.** Each piece has:
+  - an id and a name;
+  - a kind: **painting** (on a wall), **screen** (on a wall), **sculpture** (free-standing) or **installation** (free-standing, large);
+  - width, depth and height in metres;
+  - a priority from 1 (filler) to 5 (the fan favourite or the most popular piece);
+  - the section it belongs to.
+- **D6. Defaults and random values.** A dimension left empty is filled by kind, with either the middle of the kind's range (*default*) or a seeded random value in it (*random*):
+
+  | Kind | Width | Depth | Height |
+  | --- | --- | --- | --- |
+  | Painting | 0.6–2.4 | 0.05–0.1 | 0.5–2.0 |
+  | Screen | 1.6–3.0 | 0.1 | 1.0–1.8 |
+  | Sculpture | 0.5–1.5 | 0.5–1.5 | 0.8–2.2 |
+  | Installation | 2–6 | 2–5 | 2–3.5 |
+
+  A missing priority is 2; a missing section is the first.
+- **D7. Sections and narrative.** Sections are listed in order. With **linear narrative** on, the galleries follow the section order in one chain, entrance to exit. Each gallery opens only into the previous and the next, so the story cannot be walked out of order. With it off, galleries of a section open into every neighbouring gallery.
+- **D8.** The program is edited in tables, and can be saved and loaded as JSON. A demo program (five sections, twenty pieces, two priority-5 highlights) is loaded at start.
+
+## Galleries emerge (D9–D14)
+
+- **D9. Gallery list.**
+  - Each section gets one gallery, or several of up to 140 m² each when it holds a lot.
+  - Every priority-5 piece gets its own dedicated gallery, placed at the end of its section: the climax of that part of the story.
+- **D10. Target area of a gallery:**
+  - the area its wall pieces need: wall length Σ(width + 1.2 m), on a roughly square plan with two 1.6 m doors;
+  - plus the floor that its free-standing pieces need: (w + 2c)(d + 2c) × 2, with clearance c = max(1, 0.5 h);
+  - times 1 + 0.15 × (highest priority − 2);
+  - at least 24 m².
+  - A dedicated gallery is sized for viewing: viewing distance D = max(3, 2 × the piece's largest dimension), area (w + 2D)(d + 2D).
+
+  Targets are scaled together so the galleries fill the site.
+- **D11. Growth.**
+  - **Start:** cells are ordered by their position along the way from entrance to exit, and handed out in that order, so galleries begin as bands in narrative order. The position is d_entrance / (d_entrance + d_exit), using walking distances that respect cuts.
+  - **Growth:** galleries then compete for boundary cells in a seeded simulated annealing. A cell may change gallery only if both galleries stay in one piece. The energy adds up:
+    - area error: (A − T)² / T, weighted by priority;
+    - perimeter (compactness);
+    - corners: every corner of a gallery boundary costs 2, which pulls galleries towards rectangles;
+    - slivers: a cell whose gallery stops on both sides (left and right, or above and below) costs 3, so no part of a gallery is 1 m wide;
+    - a large penalty when two consecutive narrative galleries no longer share at least 2 m of wall.
+
+    The area error is weighted 1 + 0.5 × (priority − 1), so high-priority galleries get their area first.
+- **D12. Doors** are placed after growth.
+  - **Narrative (D7):** one door between each pair of consecutive galleries, plus the entrance into the first and the last into the exit, so the chain is the only route.
+  - **Placement:** each door goes in the middle of the longest straight stretch of shared wall. Out of a gallery holding a priority-4+ piece, the door to the next gallery goes on the stretch farthest from where visitors came in, so the walk through passes the piece. This was the design move that most raised the fan favourite's time in view.
+  - **Width:** 1.6 m, or 2.4 m into a dedicated gallery.
+- **D13. Placing pieces**, by priority, highest first:
+  - Wall pieces go on the straight wall runs that keep 0.6 m clear of doors and of other pieces. The best run is the one facing the entry door, so the most important piece is what a visitor sees on entering.
+  - Free-standing pieces go on cells clear of walls (0.8 m), doors (2 m) and other pieces by their clearance. In a tight gallery the clearances relax in steps, down to 0.2 m from walls and 1 m from doors. In a dedicated gallery, the piece sits on the entry axis at the viewing distance; otherwise as far from walls and other pieces as possible.
+  - A piece that does not fit is reported as unplaced, and its gallery's target grows on the next round.
+- **D14. Emergence loop.**
+  - **Round 1:** grow, place and evaluate one layout.
+  - **Each later round:** make three variants of the best layout so far, evaluate them, and keep the best layout seen. The variants:
+    1. raise by 20% the target of each gallery whose priority-3+ pieces are perceived more than 15% below what their priority asks for (D16), or that could not hold a piece, and re-grow from the current cells;
+    2. re-grow from scratch with a new seed and the same targets;
+    3. like 1, also shrink by 10% the galleries whose priority-1–2 pieces are perceived well above expectation, and re-grow from scratch.
+  - Every evaluation uses the same simulated visitors (the same seed), so differences in score come from the layouts, not from the visitors.
+  - The user sets the number of rounds (default 4, so 10 layouts), visitors per evaluation (default 6) and the seed. The loop runs in a Web Worker, and progress and the score are shown after each round.
+
+## Perception (D15–D17)
+
+- **D15. Evaluation.** Simulated visitors walk each layout with the simulation's own mind (`js/explorer.js`: vision cone, own map, place memory), using simple kinematics and no proximity rules.
+  - They enter 8 s apart.
+  - Free-standing pieces are obstacles with a 1.2 m keep-out; paintings and screens on walls are walked past.
+  - A piece's popularity raises everyone's taste for it: taste × (0.4 + 0.3 × priority). Famous pieces draw visitors, which the simulation's E7 taste alone does not model.
+  - Viewing distance is max(1.5 m, half the piece's size + 1.2 m).
+  - Between run 1 and run 2 the visitor is away for 120 s, so place memory fades (PLACE_MEMORY.md).
+ Each visitor does run 1 (explore) and run 2 (interest route). Recorded per piece:
+  - time to first sight;
+  - total time in view;
+  - whether it was chosen as an interest in run 2;
+  - how strongly its gallery is remembered at the end of run 1.
+
+  Recorded per gallery: entries, and the order in which narrative galleries were first entered. Recorded per cell: how often it was seen and walked.
+- **D16. Score.**
+
+  Each piece gets a perception figure, the mean of three measures:
+  - view time / the best piece's view time;
+  - interest rate;
+  - memory strength.
+
+  It should reach (priority / 5) × 0.8.
+
+  The score is 100 × Σ priority × min(1, perception / expected) / Σ priority, minus:
+  - 15 per narrative violation (galleries first entered out of order, averaged over visitors);
+  - 10 per unplaced piece;
+  - 5 per priority-4+ piece crowded by more than 4 visitors at once;
+  - 10 per visitor trapped by the layout (no movement for 30 s outside a pause);
+  - 15 per narrative link that could not be made (D12).
+- **D17. Results view.**
+  - A per-piece table: priority, perception, expected, view time, interest rate, memory.
+  - The score and its breakdown.
+  - Heatmaps of where visitors looked and walked.
+  - A button that walks visitors through the layout live, with vision cones.
+
+## Export (D18–D20)
+
+- **D18. OBJ.** Metres, Y up. Named objects:
+  - floor slabs per gallery;
+  - walls as 0.2 m thick boxes to the clear height, with door openings and a lintel above doors 2.4 m high;
+  - pieces as boxes.
+
+  Groups follow the D20 layer names.
+- **D19. 3DM** (Rhino, written with rhino3dm.js). Metres, Z up, the same objects as meshes on the D20 layers, with the gallery names as object names.
+- **D20. DXF plan.** AutoCAD R12 ASCII, metres, on AIA CAD Layer Guidelines / US National CAD Standard layer names:
+
+  | Layer | Colour | Contents |
+  | --- | --- | --- |
+  | A-WALL | 7 | wall outlines (closed polylines) |
+  | A-DOOR | 3 | door leaves and 90° swings |
+  | A-FLOR-OTLN | 8 | site outline |
+  | A-AREA | 4 | gallery boundaries |
+  | A-AREA-IDEN | 2 | gallery name, section and area |
+  | A-EQPM-EXHB | 6 | exhibit footprints |
+  | A-ANNO-TEXT | 7 | exhibit labels |
+  | A-ANNO-SYMB | 1 | narrative route arrows |
+  | A-ANNO-DIMS | 7 | overall dimensions |
+
+## Code and tests (D21)
+
+- **D21.**
+  - **Code:** the designer's core is pure JavaScript in `js/designer/`:
+    - `program.js`, `sites.js`, `importers.js`;
+    - `layout.js` (growth and doors), `placement.js`;
+    - `evaluate.js`, `emerge.js` (the loop);
+    - `export-obj.js`, `export-dxf.js`, `export-3dm.js`.
+
+    The page is `designer.html` with `js/designer/app.js`. The evaluation reuses `js/exploration.js`, `js/memory.js` and `js/explorer.js` from the simulation, which stay parity-tested against Python. The designer itself is JavaScript-only.
+  - **Tests:** Node tests in `tests/js/designer/` cover the requirements. `tests/test_designer.py` runs them, and validates the DXF with ezdxf and the 3DM with rhino3dm when those are installed.

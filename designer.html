@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exhibition Designer</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/designer.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body class="designer">
+  <div id="viewport"></div>
+
+  <header id="toolbar">
+    <div class="brand"><span class="dot"></span><span>Exhibition Designer</span></div>
+    <span class="tb-site" data-out="site-name"></span>
+    <span class="spacer"></span>
+    <a class="tb-link" href="index.html" title="The visitor simulation this designer is built on">Simulation ↗</a>
+  </header>
+
+  <aside id="drawer" class="panel">
+    <div class="drawer-tabs" role="tablist" aria-label="Steps">
+      <button role="tab" data-tab="site" aria-selected="true"><b>1</b> Site</button>
+      <button role="tab" data-tab="program" aria-selected="false"><b>2</b> Program</button>
+      <button role="tab" data-tab="emerge" aria-selected="false"><b>3</b> Emerge</button>
+      <button role="tab" data-tab="export" aria-selected="false"><b>4</b> Export</button>
+      <button class="caret-btn" data-act="collapse" aria-expanded="true" title="Show / hide the panel"><span class="caret">▾</span></button>
+    </div>
+
+    <!-- D1-D4 -->
+    <div class="pane" data-pane="site">
+      <h3>Mock-up sites</h3>
+      <div class="site-cards" data-out="site-cards"></div>
+      <h3>Import a model</h3>
+      <p class="hint">A Rhino (.3dm) or Blender / Rhino OBJ (.obj) export of the building shell. Its floor becomes the site.</p>
+      <div class="row">
+        <label class="field">Up axis <select data-in="up"><option value="y">Y (Blender OBJ)</option><option value="z">Z (Rhino)</option></select></label>
+        <label class="field">Unit <select data-in="unit"><option value="m">m</option><option value="cm">cm</option><option value="mm">mm</option><option value="ft">ft</option><option value="in">in</option></select></label>
+      </div>
+      <label class="file-btn"><input type="file" accept=".obj,.3dm" data-in="model">Choose a .obj or .3dm file…</label>
+      <div class="msg" data-out="import-msg"></div>
+      <h3>Entrance and exit</h3>
+      <div class="row">
+        <button data-act="pick-entrance">Move the entrance</button>
+        <button data-act="pick-exit">Move the exit</button>
+      </div>
+      <p class="hint" data-out="pick-hint">Then click a cell on the edge of the site.</p>
+      <div class="facts" data-out="site-facts"></div>
+    </div>
+
+    <!-- D5-D8 -->
+    <div class="pane" data-pane="program" hidden>
+      <div class="row">
+        <label class="field grow">Title <input data-in="title"></label>
+      </div>
+      <label class="chk"><input type="checkbox" data-in="narrative"> Linear narrative: galleries follow the sections in one chain</label>
+      <h3>Sections <span class="rel">in narrative order</span></h3>
+      <ol class="sections" data-out="sections"></ol>
+      <button data-act="add-section">＋ Section</button>
+      <h3>Pieces <span class="rel">empty sizes are filled in (D6)</span></h3>
+      <div class="table-wrap"><table class="pieces" data-out="pieces"></table></div>
+      <div class="row">
+        <button data-act="add-piece">＋ Piece</button>
+        <label class="field">Fill empty sizes <select data-in="fill-mode"><option value="default">with defaults</option><option value="random">at random</option></select></label>
+        <label class="field narrow">Seed <input type="number" data-in="fill-seed" value="1" min="1"></label>
+      </div>
+      <div class="row">
+        <button data-act="demo-program">Demo program</button>
+        <button data-act="save-program">Save JSON</button>
+        <label class="file-btn small"><input type="file" accept=".json" data-in="program-file">Load JSON…</label>
+      </div>
+      <div class="legend-prio" aria-label="Priority colours"><span>Priority</span><i class="p1">1</i><i class="p2">2</i><i class="p3">3</i><i class="p4">4</i><i class="p5">5</i></div>
+    </div>
+
+    <!-- D9-D17 -->
+    <div class="pane" data-pane="emerge" hidden>
+      <p class="hint">Galleries are grown for the program, walked by simulated visitors (vision, own map, place memory) and refined until the pieces that matter most are seen and remembered best.</p>
+      <div class="row">
+        <label class="field narrow">Rounds <input type="number" data-in="rounds" value="4" min="1" max="12"></label>
+        <label class="field narrow">Visitors <input type="number" data-in="visitors" value="6" min="2" max="20"></label>
+        <label class="field narrow">Seed <input type="number" data-in="seed" value="1" min="1"></label>
+      </div>
+      <div class="row">
+        <button class="primary" data-act="emerge">Emerge galleries</button>
+        <button data-act="quick">Quick layout</button>
+      </div>
+      <div class="progress" data-out="progress" hidden><i></i></div>
+      <div class="msg" data-out="emerge-msg"></div>
+      <div data-out="score"></div>
+      <div class="row view-row">
+        <span class="seg" role="group" aria-label="Heatmap">
+          <button data-heat="none" class="on">Plan</button><button data-heat="seen">Looked at</button><button data-heat="walk">Walked</button>
+        </span>
+        <button data-act="walk">▶ Walk visitors</button>
+      </div>
+      <details class="more" open><summary>Pieces: perception against priority</summary><div data-out="pieces-result"></div></details>
+      <details class="more"><summary>Galleries</summary><div data-out="galleries-result"></div></details>
+    </div>
+
+    <!-- D18-D20 -->
+    <div class="pane" data-pane="export" hidden>
+      <p class="hint" data-out="export-hint">Emerge or lay out galleries first.</p>
+      <div class="export-btns">
+        <button data-act="export-obj">3D model <b>.obj</b><span>metres, Y up</span></button>
+        <button data-act="export-3dm">Rhino <b>.3dm</b><span>metres, Z up, layers</span></button>
+        <button data-act="export-dxf">CAD plan <b>.dxf</b><span>R12, metres, AIA layers</span></button>
+      </div>
+      <div class="msg" data-out="export-msg"></div>
+      <h3>Layers <span class="rel">AIA CAD Layer Guidelines / US NCS</span></h3>
+      <table class="layers" data-out="layers"></table>
+    </div>
+  </aside>
+
+  <footer id="statusbar"><span data-out="status"></span></footer>
+  <div id="hover-tip" role="status"></div>
+
+  <script type="module" src="js/designer/app.js"></script>
+</body>
+</html>

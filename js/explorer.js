@@ -29,12 +29,18 @@ export class Explorer {
    * @param artworks   Map id → [x, y]
    * @param screens    Map id → { xy: [x, y], forward: [fx, fy] }
    * @param emit       (kind, text) for the log: kind is 'discover', 'spot' or 'run'
+   * Other buildings (docs/DESIGNER.md D15) pass their own `start` and `exit` points and `exitRoom`,
+   * `obstacles` (cells nobody can walk on, e.g. large installations) and `viewRadius` (id → metres).
    */
-  constructor({ id, walls, artworks, screens, rng = Math.random, emit = () => {} }) {
-    Object.assign(this, { id, walls, artworks, screens, rng, emit });
+  constructor({ id, walls, artworks, screens, rng = Math.random, emit = () => {},
+    start = START_POINT, exit = EXIT_POINT, exitRoom = CHECKOUT, obstacles = null, viewRadius = new Map(), popularity = null, keepoutIds = null }) {
+    Object.assign(this, { id, walls, artworks, screens, rng, emit, start, exit, exitRoom, obstacles, viewRadius });
+    // E4 keep-outs apply to every artwork, or only to `keepoutIds` (e.g. free-standing pieces, not paintings on walls).
+    this.keepoutArtworks = keepoutIds ? new Map([...artworks].filter(([id2]) => keepoutIds.has(id2))) : artworks;
     this.entities = new Map([...artworks, ...[...screens].map(([k, s]) => [k, s.xy])]);
     // E7: a taste per entity, fixed for this visitor.
-    this.taste = new Map([...this.entities.keys()].map((e) => [e, 0.5 + rng()]));
+    // DESIGNER.md D15: a designer can make popular pieces more appealing to everyone (`popularity`: id → factor).
+    this.taste = new Map([...this.entities.keys()].map((e) => [e, (0.5 + rng()) * (popularity?.get(e) ?? 1)]));
     this.forget(0);
   }
 
@@ -126,7 +132,10 @@ export class Explorer {
 
   /** E4 keep-outs, plus (E10) the cells within AVOID_R of an agent it yields to, on that agent's side. */
   blocked() {
-    if (!this.blockedCache) this.blockedCache = X.keepout(this.walls, this.map, this.artworks);
+    if (!this.blockedCache) {
+      this.blockedCache = X.keepout(this.walls, this.map, this.keepoutArtworks);
+      if (this.obstacles) for (let k = 0; k < this.obstacles.length; k++) if (this.obstacles[k]) this.blockedCache[k] = 1;
+    }
     if (!this.avoid) return this.blockedCache;
     const out = this.blockedCache.slice();
     const { me, other } = this.avoid, w = this.walls;
@@ -214,7 +223,7 @@ export class Explorer {
         this.emit('run', `has mapped the exhibition (run ${this.run}, ${fmtDuration(t - this.runStart)}, ${Math.round(X.coverage(this.map) * 100)}% seen)`);
         this.phase = 'exit';
       } else if (this.phase === 'exit' || this.phase === 'reset') {
-        const goal = this.phase === 'exit' ? EXIT_POINT : START_POINT;
+        const goal = this.phase === 'exit' ? this.exit : this.start;
         const wps = this.plan(pos, goal);
         if (wps) { this.noExit = false; return this.go({ kind: this.phase, goal }, wps, dwell, face, arrivedAt); }
         if (this.avoid) { this.avoid = null; continue; }
@@ -260,7 +269,7 @@ export class Explorer {
           const wps = this.circuit(pos, this.artworks.get(s.id));
           return this.go({ kind: 'circuit', goal: wps[wps.length - 1], stop: s }, wps, dwell, face, arrivedAt);
         } else {
-          const goal = X.viewpoint(this.walls, this.map, this.blocked(), this.artworks.get(s.id), pos);
+          const goal = X.viewpoint(this.walls, this.map, this.blocked(), this.artworks.get(s.id), pos, this.viewR(s.id));
           const wps = goal && this.plan(pos, goal);
           if (wps) return this.go({ kind: 'view', goal, stop: s }, wps, dwell, face, arrivedAt);
         }
@@ -298,9 +307,12 @@ export class Explorer {
     return best && best[0];
   }
 
+  /** E9: how far from a piece visitors stand to view it. */
+  viewR(id) { return this.viewRadius.get(id) ?? X.VIEW_DISTANCE; }
+
   /** E9 / M7: part of a circle around an artwork, 120-240 degrees at VIEW_DISTANCE, in its room. */
   circuit(pos, art) {
-    const r = X.VIEW_DISTANCE, room = this.walls.room[this.walls.cellOf(art)];
+    const r = this.viewR([...this.artworks].find(([, xy]) => xy === art)?.[0]), room = this.walls.room[this.walls.cellOf(art)];
     const a0 = Math.atan2(pos[1] - art[1], pos[0] - art[0]);
     const sweep = ((120 + 120 * this.rng()) * Math.PI) / 180 * (this.rng() < 0.5 ? 1 : -1);
     const n = Math.ceil(Math.abs(sweep) / ((20 * Math.PI) / 180));
@@ -321,7 +333,7 @@ export class Explorer {
     const weighted = new Map([...this.map.viewTime].map(([e, v]) => [e, v * this.landmarkStrength(e, t)]));
     const ids = X.chooseInterests(weighted, this.taste, this.visits);
     // PM7: ordered by straight lines between where it believes the stops are.
-    const points = [pos, ...ids.map((id) => this.belief.get(id) ?? this.entities.get(id)), EXIT_POINT];
+    const points = [pos, ...ids.map((id) => this.belief.get(id) ?? this.entities.get(id)), this.exit];
     const d = points.map((p) => points.map((q) => dist(p, q)));
     const [order] = ids.length ? X.orderRoute(d) : [[]];
     this.stops = order.map((i) => ({ id: ids[i - 1], kind: this.screens.has(ids[i - 1]) ? 'screen' : 'artwork', done: false, found: false, searches: 0 }));
@@ -348,14 +360,14 @@ export class Explorer {
     const truth = new Map([...this.map.viewTime.keys()].map((e) => [e, this.entities.get(e)]));
     const strength = new Map([...truth.keys()].map((e) => [e, this.landmarkStrength(e, t)]));
     const noise = new Map([...truth.keys()].map((e) => [e, [2 * this.rng() - 1, 2 * this.rng() - 1]]));
-    this.belief = M.believedPositions(truth, strength, noise, START_POINT);
+    this.belief = M.believedPositions(truth, strength, noise, this.start);
     const mixed = [...this.belief].map(([e, b]) => [e, dist(b, truth.get(e))]).filter(([, d]) => d > MIXED_M).sort((a, b) => b[1] - a[1]);
     if (mixed.length) this.emit('run', `mixes up ${mixed.slice(0, 3).map(([e, d]) => `${e} (${d.toFixed(1)} m)`).join(', ')}${mixed.length > 3 ? ` and ${mixed.length - 3} more` : ''}`);
   }
 
   /** E12: head for the Checkout now, if this visitor has seen it. */
   finishExploring() {
-    if (this.phase !== 'explore' || !this.map.rooms.includes(CHECKOUT)) return false;
+    if (this.phase !== 'explore' || !this.map.rooms.includes(this.exitRoom)) return false;
     this.emit('run', `stops exploring (run ${this.run}, ${Math.round(X.coverage(this.map) * 100)}% seen)`);
     this.phase = 'exit';
     this.leg = null;

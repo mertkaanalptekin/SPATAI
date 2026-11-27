@@ -413,13 +413,13 @@ def smooth(walls: Walls, cmap: CognitiveMap, pos: XY, cells: list[int], blocked:
     return out
 
 
-def viewpoint(walls: Walls, cmap: CognitiveMap, blocked: bytearray, art: XY, origin: XY):
-    """E9: a seen, unblocked spot VIEW_DISTANCE from an artwork, in its room, nearest `origin`."""
+def viewpoint(walls: Walls, cmap: CognitiveMap, blocked: bytearray, art: XY, origin: XY, radius: float = VIEW_DISTANCE):
+    """E9: a seen, unblocked spot `radius` (VIEW_DISTANCE) from an artwork, in its room, nearest `origin`."""
     room = walls.room[walls.cell_of(art)]
     best = None
     for k in range(8):
         a = k * math.pi / 4
-        p = (art[0] + VIEW_DISTANCE * math.cos(a), art[1] + VIEW_DISTANCE * math.sin(a))
+        p = (art[0] + radius * math.cos(a), art[1] + radius * math.sin(a))
         c = walls.cell_of(p)
         if not cmap.seen[c] or blocked[c] or walls.room[c] != room:
             continue

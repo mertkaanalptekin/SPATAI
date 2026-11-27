@@ -1,0 +1,125 @@
+// DXF plan export (docs/DESIGNER.md D20): AutoCAD R12 ASCII, metres, AIA / US NCS layer names.
+
+import { galleryLabelPoint, narrativeRoute, pieceCorners, siteOutline, wallPieces, wallRect } from './geometry.js';
+import { entryDoor, galleryWalls } from './placement.js';
+
+export const LAYERS = [
+  ['A-WALL', 7, 'Walls'],
+  ['A-DOOR', 3, 'Doors and swings'],
+  ['A-FLOR-OTLN', 8, 'Floor (site) outline'],
+  ['A-AREA', 4, 'Gallery boundaries'],
+  ['A-AREA-IDEN', 2, 'Gallery names, sections, areas'],
+  ['A-EQPM-EXHB', 6, 'Exhibit footprints'],
+  ['A-ANNO-TEXT', 7, 'Exhibit labels'],
+  ['A-ANNO-SYMB', 1, 'Narrative route'],
+  ['A-ANNO-DIMS', 7, 'Overall dimensions'],
+];
+
+const f = (x) => (Math.abs(x) < 1e-9 ? '0.0' : x.toFixed(4));
+
+class Dxf {
+  constructor() { this.out = []; }
+  pair(code, value) { this.out.push(String(code), String(value)); }
+  line(layer, [x1, y1], [x2, y2]) {
+    this.pair(0, 'LINE'); this.pair(8, layer);
+    this.pair(10, f(x1)); this.pair(20, f(y1)); this.pair(30, '0.0');
+    this.pair(11, f(x2)); this.pair(21, f(y2)); this.pair(31, '0.0');
+  }
+  poly(layer, pts, closed = true) {
+    this.pair(0, 'POLYLINE'); this.pair(8, layer); this.pair(66, 1); this.pair(10, '0.0'); this.pair(20, '0.0'); this.pair(30, '0.0');
+    this.pair(70, closed ? 1 : 0);
+    for (const [x, y] of pts) { this.pair(0, 'VERTEX'); this.pair(8, layer); this.pair(10, f(x)); this.pair(20, f(y)); this.pair(30, '0.0'); }
+    this.pair(0, 'SEQEND'); this.pair(8, layer);
+  }
+  arc(layer, [cx, cy], r, a0, a1) {
+    this.pair(0, 'ARC'); this.pair(8, layer); this.pair(10, f(cx)); this.pair(20, f(cy)); this.pair(30, '0.0');
+    this.pair(40, f(r)); this.pair(50, f(a0)); this.pair(51, f(a1));
+  }
+  text(layer, [x, y], h, s, centred = true) {
+    this.pair(0, 'TEXT'); this.pair(8, layer); this.pair(10, f(x)); this.pair(20, f(y)); this.pair(30, '0.0');
+    this.pair(40, f(h)); this.pair(1, s.replace(/[\r\n]/g, ' '));
+    if (centred) { this.pair(72, 1); this.pair(11, f(x)); this.pair(21, f(y)); this.pair(31, '0.0'); }
+  }
+}
+
+const deg = (a) => (a * 180) / Math.PI;
+
+/** DXF text of a layout's plan. */
+export function exportDXF(layout, placement) {
+  const { site } = layout;
+  const d = new Dxf();
+  // HEADER
+  d.pair(0, 'SECTION'); d.pair(2, 'HEADER');
+  d.pair(9, '$ACADVER'); d.pair(1, 'AC1009');
+  d.pair(9, '$INSUNITS'); d.pair(70, 6);          // metres
+  d.pair(9, '$MEASUREMENT'); d.pair(70, 1);       // metric
+  d.pair(9, '$EXTMIN'); d.pair(10, f(-3)); d.pair(20, f(-3)); d.pair(30, '0.0');
+  d.pair(9, '$EXTMAX'); d.pair(10, f(site.nx + 3)); d.pair(20, f(site.ny + 3)); d.pair(30, '0.0');
+  d.pair(0, 'ENDSEC');
+  // TABLES: line type and layers
+  d.pair(0, 'SECTION'); d.pair(2, 'TABLES');
+  d.pair(0, 'TABLE'); d.pair(2, 'LTYPE'); d.pair(70, 1);
+  d.pair(0, 'LTYPE'); d.pair(2, 'CONTINUOUS'); d.pair(70, 0); d.pair(3, 'Solid line'); d.pair(72, 65); d.pair(73, 0); d.pair(40, '0.0');
+  d.pair(0, 'ENDTAB');
+  d.pair(0, 'TABLE'); d.pair(2, 'LAYER'); d.pair(70, LAYERS.length);
+  for (const [name, color] of LAYERS) { d.pair(0, 'LAYER'); d.pair(2, name); d.pair(70, 0); d.pair(62, color); d.pair(6, 'CONTINUOUS'); }
+  d.pair(0, 'ENDTAB');
+  d.pair(0, 'ENDSEC');
+  // ENTITIES
+  d.pair(0, 'SECTION'); d.pair(2, 'ENTITIES');
+  for (const l of siteOutline(layout)) d.line('A-FLOR-OTLN', l.axis === 'v' ? [l.at, l.from] : [l.from, l.at], l.axis === 'v' ? [l.at, l.to] : [l.to, l.at]);
+  for (const w of wallPieces(layout)) { const [x0, y0, x1, y1] = wallRect(w); d.poly('A-WALL', [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]); }
+  // Doors: leaves open 90° into the gallery entered, with their swings (two leaves above 1.8 m).
+  for (const door of layout.doors) {
+    const gi = door.b, into = entryDoor(layout, gi)?.door === door ? entryDoor(layout, gi).inward : null;
+    const n = into ?? (door.axis === 'v' ? [1, 0] : [0, 1]);
+    const t = door.axis === 'v' ? [0, 1] : [1, 0];
+    const leaves = door.width > 1.8 ? [[door.from, 1, door.width / 2], [door.to, -1, door.width / 2]] : [[door.from, 1, door.width]];
+    for (const [s, dir, r] of leaves) {
+      const hinge = door.axis === 'v' ? [door.at, s] : [s, door.at];
+      d.line('A-DOOR', hinge, [hinge[0] + n[0] * r, hinge[1] + n[1] * r]);
+      const aClosed = Math.atan2(t[1] * dir, t[0] * dir), aOpen = Math.atan2(n[1], n[0]);
+      let a0 = deg(aClosed), a1 = deg(aOpen);
+      const sweep = ((a1 - a0) % 360 + 360) % 360;
+      if (sweep > 180) [a0, a1] = [a1, a0];
+      d.arc('A-DOOR', hinge, r, a0, a1);
+    }
+  }
+  // Gallery boundaries and names
+  for (const g of layout.galleries) {
+    for (const r of galleryWalls(site, layout.cells, g.index)) {
+      d.line('A-AREA', r.axis === 'v' ? [r.at, r.from] : [r.from, r.at], r.axis === 'v' ? [r.at, r.to] : [r.to, r.at]);
+    }
+    const [x, y] = galleryLabelPoint(layout, g.index);
+    d.text('A-AREA-IDEN', [x, y + 0.3], 0.4, `${g.id} ${g.name}`);
+    d.text('A-AREA-IDEN', [x, y - 0.3], 0.25, `${g.sectionName} - ${g.area} m2${g.dedicated ? ' - dedicated' : ''}`);
+  }
+  // Exhibits
+  const names = new Map(layout.program.pieces.map((p) => [p.id, p.name]));
+  for (const p of placement.placed) {
+    d.poly('A-EQPM-EXHB', pieceCorners(p));
+    const off = p.wall ? 0.5 : Math.max(p.w, p.d) / 2 + 0.35;
+    d.text('A-ANNO-TEXT', [p.x + Math.cos(p.rot) * off, p.y + Math.sin(p.rot) * off], 0.18, `${p.id} ${names.get(p.id)} (P${p.priority})`);
+  }
+  // Narrative route with arrowheads at each door
+  const route = narrativeRoute(layout);
+  if (route.length > 1) {
+    d.poly('A-ANNO-SYMB', route, false);
+    for (let i = 1; i < route.length; i++) {
+      const [x0, y0] = route[i - 1], [x1, y1] = route[i];
+      const a = Math.atan2(y1 - y0, x1 - x0), L = 0.6;
+      for (const s of [-1, 1]) d.line('A-ANNO-SYMB', [x1, y1], [x1 - L * Math.cos(a + s * 0.4), y1 - L * Math.sin(a + s * 0.4)]);
+    }
+  }
+  // Overall dimensions below and left of the site
+  const W = site.nx, H = site.ny;
+  d.line('A-ANNO-DIMS', [0, -1.5], [W, -1.5]);
+  for (const x of [0, W]) d.line('A-ANNO-DIMS', [x, -1.2], [x, -1.8]);
+  d.text('A-ANNO-DIMS', [W / 2, -1.2], 0.35, `${W.toFixed(2)} m`);
+  d.line('A-ANNO-DIMS', [-1.5, 0], [-1.5, H]);
+  for (const y of [0, H]) d.line('A-ANNO-DIMS', [-1.2, y], [-1.8, y]);
+  d.text('A-ANNO-DIMS', [-2.2, H / 2], 0.35, `${H.toFixed(2)} m`);
+  d.pair(0, 'ENDSEC');
+  d.pair(0, 'EOF');
+  return `${d.out.join('\n')}\n`;
+}

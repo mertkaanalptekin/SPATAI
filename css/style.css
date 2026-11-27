@@ -78,6 +78,8 @@ button.icon.on { background: rgba(255, 181, 71, 0.18); border-color: rgba(255, 1
 .brand { font-weight: 700; display: flex; align-items: center; gap: 7px; margin: 0 6px 0 2px; }
 .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .spacer { width: 6px; }
+.tb-link { color: var(--accent); text-decoration: none; font-size: 12px; padding: 4px 6px; border-radius: 6px; }
+.tb-link:hover { background: rgba(255, 255, 255, .06); }
 .menu { position: relative; }
 .menu-btn .chev { color: var(--muted); font-size: 10px; }
 .menu-btn[aria-expanded="true"] { background: rgba(255, 255, 255, 0.12); }

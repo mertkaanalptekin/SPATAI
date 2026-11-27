@@ -162,6 +162,27 @@ The rules are pure functions in `spatai/proximity.py`, ported to `js/proximity.j
 
 `spatai/memory.py` holds the pure functions, ported to `js/memory.js` and checked by the parity test.
 
+## Exhibition designer
+
+`designer.html` (branch `claude/exhibition-designer`; spec [docs/DESIGNER.md](docs/DESIGNER.md), D1–D21) designs exhibition layouts from the behaviour of the simulated visitors.
+
+1. **Site.** Pick a mock-up building (Long Hall, Square Loft, L-Wing, Courtyard Ring), or import a Blender or Rhino model (.obj, or .3dm through rhino3dm.js). For an import, choose the up axis and the unit; its floor becomes the site. You can move the entrance and the exit.
+2. **Program.** Sections in narrative order (optionally a *linear narrative*), and pieces: painting, screen, sculpture or installation, with width × depth × height and a priority from 1 to 5. Empty sizes are filled with defaults or seeded random values for their kind. Programs save and load as JSON.
+3. **Emerge.** One gallery per section, and a dedicated gallery for every priority-5 piece.
+   - **Growth:** galleries are grown inside the site by simulated annealing. Their areas follow what their pieces need and their priority. The energy favours rectangles and avoids slivers, and consecutive narrative galleries must share a wall.
+   - **Doors** chain the narrative, so it can only be walked in order. Out of a gallery holding a priority-4+ piece, the door is placed so the walk passes the piece.
+   - **Pieces** are placed: the most important on the wall or axis facing the gallery's entrance.
+   - **Evaluation:** simulated visitors (vision cone, own map, place memory, popularity-weighted interests) walk each layout twice. The score compares each piece's perception (time in view, how often it is chosen as an interest, how well its gallery is remembered) with its priority. It is penalised for trapped visitors, crowding, unplaced pieces and broken narrative.
+   - **Selection:** each round tries three variants of the best layout and keeps the best.
+
+   Results show per-piece perception against priority, heatmaps of where visitors looked and walked, and live walking visitors.
+4. **Export.**
+   - **.obj:** metres, Y up, grouped by layer.
+   - **.3dm:** metres, Z up, meshes on layers.
+   - **.dxf:** AutoCAD R12 plan in metres on AIA / US NCS layers: A-WALL, A-DOOR, A-FLOR-OTLN, A-AREA, A-AREA-IDEN, A-EQPM-EXHB, A-ANNO-TEXT, A-ANNO-SYMB, A-ANNO-DIMS.
+
+The designer's code is in `js/designer/` and reuses the simulation's `js/exploration.js`, `js/memory.js` and `js/explorer.js`. `tests/js/designer/designer.test.mjs` covers the requirements; `tests/test_designer.py` runs it and checks the DXF with ezdxf when installed. Set `RHINO3DM_PATH` to an installed rhino3dm to check the .3dm export too.
+
 ## Web simulation
 
 The **Spatial AI Neighborhood** page shows the model as a full-window three.js scene. It is published with GitHub Pages at <https://mertkaanalptekin.github.io/SPATAI/>.
