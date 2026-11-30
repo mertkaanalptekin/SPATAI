@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exhibition Designer</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/designer.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body class="designer">
+  <div id="viewport"></div>
+
+  <header id="toolbar">
+    <div class="brand"><span class="dot"></span><span>Exhibition Designer</span></div>
+    <span class="tb-site" data-out="site-name"></span>
+    <span class="spacer"></span>
+    <!-- D33: views and CAD-style tools -->
+    <span class="seg" role="group" aria-label="View">
+      <button data-view="plan" title="Plan: top orthographic, north up (T)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="1"/><path d="M3 10h7v7M10 3v4"/></svg><span>Plan</span></button><button data-view="axo" title="Axonometric: orthographic, orbit to turn (I)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l7 4v8l-7 4-7-4V6z"/><path d="M3 6l7 4 7-4M10 10v8"/></svg><span>Axo</span></button><button data-view="persp" class="on" title="Perspective (P)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5l12-2v14L4 15z"/><path d="M4 10h12" stroke-dasharray="2 1.6"/></svg><span>3D</span></button>
+    </span>
+    <button class="icon" data-act="fit" title="Zoom extents (Z)" aria-label="Zoom extents">⤢</button>
+    <div class="menu" data-keep-open>
+      <button class="menu-btn" aria-haspopup="menu" aria-expanded="false">Layers <span class="chev">▾</span></button>
+      <div class="menu-pop" role="menu" hidden data-out="layers-menu"></div>
+    </div>
+    <div class="menu" data-keep-open>
+      <button class="menu-btn" aria-haspopup="menu" aria-expanded="false">Snap <span class="chev">▾</span></button>
+      <div class="menu-pop" role="menu" hidden>
+        <button role="menuitemcheckbox" aria-checked="true" class="on" data-snap="ends">Endpoints and centres <span class="k">wall ends, doors, piece corners (S toggles snapping)</span></button>
+        <hr>
+        <button role="menuitemradio" aria-checked="false" data-grid="0">No grid</button>
+        <button role="menuitemradio" aria-checked="false" data-grid="0.1">Grid 0.10 m</button>
+        <button role="menuitemradio" aria-checked="false" data-grid="0.25">Grid 0.25 m</button>
+        <button role="menuitemradio" aria-checked="true" class="on" data-grid="0.5">Grid 0.50 m</button>
+        <button role="menuitemradio" aria-checked="false" data-grid="1">Grid 1.00 m</button>
+      </div>
+    </div>
+    <button class="icon" data-act="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+    <button class="icon" data-act="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+    <button class="icon small" data-act="help" aria-expanded="false" title="Controls and shortcuts">?</button>
+    <a class="tb-link" href="index.html" title="The visitor simulation this designer is built on">Simulation ↗</a>
+  </header>
+
+
+  <div id="scalebar" aria-hidden="true"><i></i><span></span></div>
+  <div id="north" aria-hidden="true" title="North"><b>N</b><i></i></div>
+  <div id="tool-hint" role="status" hidden></div>
+  <div id="help" class="popover panel" hidden>
+    <h3>Navigate</h3>
+    <p>Left-drag orbits (Axo, 3D) · right-drag pans · wheel zooms · <b>T</b> plan · <b>I</b> axonometric · <b>P</b> perspective · <b>Z</b> zoom extents.</p>
+    <h3>Edit pieces</h3>
+    <p>The palette on the left: <b>Q</b> select · <b>W</b> move (drag the red or green arrow to move along one axis) · <b>E</b> rotate · <b>R</b> scale. Click a piece or a wall, then drag it or its handles. Wall pieces follow the walls · <b>[</b> / <b>]</b> turn by 15° · exact values in Properties · <b>Delete</b> removes a selected wall · <b>Ctrl+Z</b> / <b>Ctrl+Y</b> undo, redo · <b>Esc</b> deselect. Red: not allowed (outside, overlapping); amber: it blocks a way visitors need.</p>
+    <h3>Walls</h3>
+    <p><b>L</b> straight walls: click points, double-click or <b>Enter</b> to finish · <b>C</b> curved wall: click its start, its end, then a point on the curve. Emerge adds angled and curved walls by itself (Emerge tab: rotundas, splayed passages, chamfered corners).</p>
+    <h3>Measure</h3>
+    <p><b>D</b> distance (a chain of points with a running total) · <b>A</b> area and perimeter · click to add points, double-click or <b>Enter</b> to finish, <b>Backspace</b> removes the last point, <b>Esc</b> cancels · points snap to the grid and to wall ends, doors and piece corners (<b>S</b> toggles). Measurements export to the DXF on A-ANNO-DIMS.</p>
+    <h3>Proximity</h3>
+    <p>Red rings: the 1 m guard ring around each free-standing piece, following its footprint · faint circles: 2.5 m screen ranges · amber rings: personal space of stopped agents · dashed amber line: staff on the way to a visitor.</p>
+  </div>
+
+  <!-- D37: the tool palette -->
+  <nav id="palette" class="panel" aria-label="Tools">
+    <button data-mode="select" title="Select (Q): click to select, drag to look around"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3l10 6.5-4.6 1 2.6 5.2-1.8.9-2.6-5.2L5 15z"/></svg></button>
+    <button data-mode="move" class="on" title="Move (W): drag a piece or wall; drag an arrow to move along one axis"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v16M2 10h16"/><path d="M10 2l-2.5 2.5M10 2l2.5 2.5M10 18l-2.5-2.5M10 18l2.5-2.5M2 10l2.5-2.5M2 10l2.5 2.5M18 10l-2.5-2.5M18 10l-2.5 2.5"/></svg></button>
+    <button data-mode="rotate" title="Rotate (E): drag around the selection; [ and ] turn by 15°"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 6.5A6.5 6.5 0 1 0 16.5 11"/><path d="M15.8 2.5v4.3h-4.3"/></svg></button>
+    <button data-mode="scale" title="Scale (R): drag away from or toward the selection's centre"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="9" width="8" height="8" rx="1"/><path d="M8 3h9v9" stroke-dasharray="2 1.6"/><path d="M11 9l5-5M12.5 4H16v3.5"/></svg></button>
+    <hr>
+    <button data-tool="wall" title="Wall (L): click points; double-click or Enter to finish"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16l5-9 9 3"/><path d="M3 16l5-9 9 3" stroke-width="4" opacity=".35"/></svg></button>
+    <button data-tool="arc" title="Curved wall (C): click its start, its end, then a point on the curve"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16C4 7 10 4 17 5"/><path d="M3 16C4 7 10 4 17 5" stroke-width="4" opacity=".35"/></svg></button>
+    <hr>
+    <button data-tool="dist" title="Measure distance (D)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 13.5l11-11 4 4-11 11z"/><path d="M6 10l1.5 1.5M8.5 7.5l2 2M11 5l1.5 1.5"/></svg></button>
+    <button data-tool="area" title="Measure area (A)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 5-2 9H5z" fill="currentColor" fill-opacity=".18"/></svg></button>
+    <button data-act="clear-measures" title="Clear measurements"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11"/></svg></button>
+  </nav>
+
+  <aside id="drawer" class="panel">
+    <div class="drawer-tabs" role="tablist" aria-label="Steps">
+      <button role="tab" data-tab="site" aria-selected="true"><b>1</b> Site</button>
+      <button role="tab" data-tab="program" aria-selected="false"><b>2</b> Program</button>
+      <button role="tab" data-tab="emerge" aria-selected="false"><b>3</b> Emerge</button>
+      <button role="tab" data-tab="export" aria-selected="false"><b>4</b> Export</button>
+      <button role="tab" data-tab="rules" aria-selected="false">Rules</button>
+      <button role="tab" data-tab="log" aria-selected="false">Log</button>
+      <button class="caret-btn" data-act="collapse" aria-expanded="true" title="Show / hide the panel"><span class="caret">▾</span></button>
+    </div>
+    <!-- D32: the Properties palette of the selection, docked in the panel -->
+    <section id="props" hidden aria-label="Properties">
+      <header><b>Properties</b><span class="rel" data-out="props-kind"></span><button class="x" data-act="deselect" aria-label="Close" title="Deselect (Esc)">×</button></header>
+      <div data-out="props"></div>
+    </section>
+
+    <!-- D1-D4 -->
+    <div class="pane" data-pane="site">
+      <h3>Mock-up sites</h3>
+      <div class="site-cards" data-out="site-cards"></div>
+      <h3>Import a model</h3>
+      <p class="hint">A Rhino (.3dm) or Blender / Rhino OBJ (.obj) export of the building shell. Its floor becomes the site.</p>
+      <div class="row">
+        <label class="field">Up axis <select data-in="up"><option value="y">Y (Blender OBJ)</option><option value="z">Z (Rhino)</option></select></label>
+        <label class="field">Unit <select data-in="unit"><option value="m">m</option><option value="cm">cm</option><option value="mm">mm</option><option value="ft">ft</option><option value="in">in</option></select></label>
+      </div>
+      <label class="file-btn"><input type="file" accept=".obj,.3dm" data-in="model">Choose a .obj or .3dm file…</label>
+      <div class="msg" data-out="import-msg"></div>
+      <h3>Entrance and exit</h3>
+      <div class="row">
+        <button data-act="pick-entrance">Move the entrance</button>
+        <button data-act="pick-exit">Move the exit</button>
+      </div>
+      <p class="hint" data-out="pick-hint">Then click a cell on the edge of the site.</p>
+      <div class="facts" data-out="site-facts"></div>
+    </div>
+
+    <!-- D5-D8 -->
+    <div class="pane" data-pane="program" hidden>
+      <div class="row">
+        <label class="field grow">Title <input data-in="title"></label>
+      </div>
+      <label class="chk"><input type="checkbox" data-in="narrative"> Linear narrative: galleries follow the sections in one chain</label>
+      <h3>Sections <span class="rel">in narrative order</span></h3>
+      <ol class="sections" data-out="sections"></ol>
+      <button data-act="add-section">＋ Section</button>
+      <h3>Pieces <span class="rel">empty sizes are filled in (D6); ⬆ imports a 3D model of an installation (D31)</span></h3>
+      <div class="row">
+        <label class="field">Model up axis <select data-in="piece-up"><option value="y">Y (Blender OBJ)</option><option value="z">Z (Rhino)</option></select></label>
+        <label class="field">Model unit <select data-in="piece-unit"><option value="m">m</option><option value="cm">cm</option><option value="mm">mm</option><option value="ft">ft</option><option value="in">in</option></select></label>
+        <input type="file" accept=".obj,.3dm" data-in="piece-model" hidden>
+      </div>
+      <div class="table-wrap"><table class="pieces" data-out="pieces"></table></div>
+      <div class="msg" data-out="program-msg"></div>
+      <div class="row">
+        <button data-act="add-piece">＋ Piece</button>
+        <label class="field">Fill empty sizes <select data-in="fill-mode"><option value="default">with defaults</option><option value="random">at random</option></select></label>
+        <label class="field narrow">Seed <input type="number" data-in="fill-seed" value="1" min="1"></label>
+      </div>
+      <div class="row">
+        <button data-act="demo-program">Demo program</button>
+        <button data-act="save-program">Save JSON</button>
+        <label class="file-btn small"><input type="file" accept=".json" data-in="program-file">Load JSON…</label>
+      </div>
+      <div class="legend-prio" aria-label="Priority colours"><span>Priority</span><i class="p1">1</i><i class="p2">2</i><i class="p3">3</i><i class="p4">4</i><i class="p5">5</i></div>
+    </div>
+
+    <!-- D9-D17 -->
+    <div class="pane" data-pane="emerge" hidden>
+      <p class="hint">Galleries are grown for the program, walked by simulated visitors (vision, own map, place memory) and refined until the pieces that matter most are seen and remembered best.</p>
+      <div class="row">
+        <label class="field narrow">Rounds <input type="number" data-in="rounds" value="4" min="1" max="12"></label>
+        <label class="field narrow">Visitors <input type="number" data-in="visitors" value="6" min="2" max="20"></label>
+        <label class="field narrow">Seed <input type="number" data-in="seed" value="1" min="1"></label>
+      </div>
+      <div class="row">
+        <button class="primary" data-act="emerge">Emerge galleries</button>
+        <button data-act="quick">Quick layout</button>
+        <button data-act="evaluate" title="Score the layout as it is now, with your edits (D32)">Evaluate this layout</button>
+      </div>
+      <div class="row" role="group" aria-label="Wall gestures">
+        <span class="rel">Walls off the grid (D36):</span>
+        <label class="chk" title="Stepped (zigzag) walls between galleries become straight angled walls"><input type="checkbox" data-gesture="straighten" checked> Straighten zigzags</label>
+        <label class="chk" title="A curved wall around the central piece of a dedicated gallery"><input type="checkbox" data-gesture="rotunda" checked> Rotundas</label>
+        <label class="chk" title="Angled walls flaring from each passage into the next gallery"><input type="checkbox" data-gesture="splay" checked> Splayed passages</label>
+        <label class="chk" title="45° walls across gallery corners"><input type="checkbox" data-gesture="chamfer" checked> Chamfered corners</label>
+      </div>
+      <div class="progress" data-out="progress" hidden><i></i></div>
+      <div class="msg" data-out="emerge-msg"></div>
+      <div data-out="score"></div>
+      <div class="row view-row">
+        <span class="seg" role="group" aria-label="Heatmap">
+          <button data-heat="none" class="on">Plan</button><button data-heat="seen">Looked at</button><button data-heat="walk">Walked</button>
+        </span>
+      </div>
+      <h3>Walk the layout <span class="rel">every agent behaviour of the simulation (D22-D29)</span></h3>
+      <div class="row walk-row">
+        <button class="primary" data-act="walk">▶ Walk visitors</button>
+        <label class="field narrow">Visitors <input type="number" data-in="walk-n" value="10" min="1" max="60"></label>
+        <button data-act="walk-add-visitor" title="A visitor arrives at the entrance">＋ Visitor</button>
+        <button data-act="walk-add-staff" title="A staff member takes a post">＋ Staff</button>
+        <button class="icon" data-act="walk-pause" title="Pause / resume (Space)" aria-label="Pause">⏸</button>
+        <button class="icon speed" data-act="walk-speed" title="Speed: ×1, ×2, ×4, ×8, ×16" aria-label="Speed">×1</button>
+      </div>
+      <div class="row">
+        <label class="field" title="How many times each visitor comes; between visits they are away and their memory fades (D38)">Visits <select data-in="walk-visits"><option>2</option><option>3</option><option selected>4</option><option>6</option><option value="Infinity">no limit</option></select></label>
+        <label class="field narrow" title="Seconds away between visits: memory fades by half every 75 s × (1 + visits)">Away, s <input type="number" data-in="walk-away" value="90" min="10" max="900" step="10"></label>
+        <label class="chk" title="A new visitor arrives for each one that leaves for good"><input type="checkbox" data-in="walk-flow" checked> Keep visitors arriving</label>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" data-in="cones-all"> Vision cones for everyone</label>
+        <label class="chk"><input type="checkbox" data-in="lines-all"> Movement lines for everyone</label>
+        <label class="chk"><input type="checkbox" data-in="space-all"> Personal space for everyone</label>
+      </div>
+      <p class="hint">Click a visitor or a staff member for its window: its movement, run, memory and activity. The newest visitor window also draws that visitor's own map: fog, trail, misremembered places and route.</p>
+      <details class="more" open><summary>Pieces: perception against priority</summary><div data-out="pieces-result"></div></details>
+      <details class="more"><summary>Galleries</summary><div data-out="galleries-result"></div></details>
+    </div>
+
+    <!-- D18-D20 -->
+    <div class="pane" data-pane="export" hidden>
+      <p class="hint" data-out="export-hint">Emerge or lay out galleries first.</p>
+      <div class="export-btns">
+        <button data-act="export-obj">3D model <b>.obj</b><span>metres, Y up</span></button>
+        <button data-act="export-3dm">Rhino <b>.3dm</b><span>metres, Z up, layers</span></button>
+        <button data-act="export-dxf">CAD plan <b>.dxf</b><span>R12, metres, AIA layers</span></button>
+      </div>
+      <div class="msg" data-out="export-msg"></div>
+      <h3>Layers <span class="rel">AIA CAD Layer Guidelines / US NCS</span></h3>
+      <table class="layers" data-out="layers"></table>
+    </div>
+    <!-- D34: the proximity rules and the screen rule, live -->
+    <div class="pane" data-pane="rules" hidden>
+      <h3>Personal space</h3>
+      <p class="rule-text">Closer than <b>1 m</b> to another agent → the one closing in faster <b>stops</b>; after 2 s it plans around the other.</p>
+      <div data-out="rule-space"></div>
+      <h3>Artworks</h3>
+      <p class="rule-text">A visitor closer than <b>1 m</b> to the footprint of a free-standing piece → the nearest free <b>staff</b> comes to 1.3 m and the visitor <b>steps back</b> to 1.6 m. Visitors plan 1.2 m clear of footprints.</p>
+      <div data-out="rule-guard"></div>
+      <h3>Screens</h3>
+      <p class="rule-text">A visitor within <b>2.5 m</b> in the screen's gallery, fewer than <b>20</b> there → <b>ON</b>; OFF 3 s after.</p>
+      <div data-out="rule-screens"></div>
+      <h3>Memory</h3>
+      <p class="rule-text">Each gallery a visitor knows fades by half every <b>75 s × (1 + visits)</b>. At the start of a visit, galleries below <b>20%</b> are <b>forgotten</b> (unseen again), and weakly remembered pieces are <b>mixed up</b>: believed up to 4 m from where they are.</p>
+      <div data-out="rule-memory"></div>
+      <p class="hint" data-out="rule-hint">Walk visitors (Emerge tab) to see the rules live.</p>
+    </div>
+
+    <div class="pane log-pane" data-pane="log" hidden>
+      <p class="hint">What the walking agents do: rules (screens, arrivals), proximity (personal space, artwork calls), location (galleries entered), movement (toward, away from, around) and exploration (discoveries, runs, memory).</p>
+      <div class="log-filters" role="group" aria-label="Show in the log">
+        <label class="chk"><input type="checkbox" data-log-filter="rules" checked> Rules</label>
+        <label class="chk"><input type="checkbox" data-log-filter="proximity" checked> Proximity</label>
+        <label class="chk"><input type="checkbox" data-log-filter="location" checked> Location</label>
+        <label class="chk"><input type="checkbox" data-log-filter="movement"> Movement</label>
+        <label class="chk"><input type="checkbox" data-log-filter="exploration" checked> Exploration</label>
+      </div>
+      <ol id="log" class="hide-movement" data-out="log"></ol>
+    </div>
+  </aside>
+
+  <div id="windows" aria-live="polite"></div>
+
+  <footer id="statusbar"><span data-out="status"></span><span class="coords" data-out="coords"></span></footer>
+  <div id="hover-tip" role="status"></div>
+
+  <script type="module" src="js/designer/app.js"></script>
+</body>
+</html>
