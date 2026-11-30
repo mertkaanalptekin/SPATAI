@@ -103,3 +103,99 @@ export function pieceModel(model, { up = 'y', unit = 'm', name = 'model', maxTri
   const r3 = (v) => Math.round(v * 1000) / 1000;
   return { name, positions: positions.map((p) => p.map(r3)), triangles, hull: hull.map((p) => p.map(r3)), w: r3(w), d: r3(d), h: r3(h) };
 }
+
+// --- D36: free walls (straight, angled and curved), as polylines of their centre line ----------
+
+/** Whether segments ab and cd cross (touching counts). */
+export function segmentsIntersect(a, b, c, d) {
+  const cr = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = cr(c, d, a), d2 = cr(c, d, b), d3 = cr(a, b, c), d4 = cr(a, b, d);
+  return ((d1 > 0) !== (d2 > 0) || d1 === 0 || d2 === 0) && ((d3 > 0) !== (d4 > 0) || d3 === 0 || d4 === 0)
+    && Math.min(a[0], b[0]) <= Math.max(c[0], d[0]) + 1e-12 && Math.min(c[0], d[0]) <= Math.max(a[0], b[0]) + 1e-12
+    && Math.min(a[1], b[1]) <= Math.max(c[1], d[1]) + 1e-12 && Math.min(c[1], d[1]) <= Math.max(a[1], b[1]) + 1e-12;
+}
+
+/** Distance between segments ab and cd (0 when they cross). */
+export function segmentSegmentDistance(a, b, c, d) {
+  if (segmentsIntersect(a, b, c, d)) return 0;
+  return Math.min(segmentDistance(a, c, d), segmentDistance(b, c, d), segmentDistance(c, a, b), segmentDistance(d, a, b));
+}
+
+/** Distance from p to a polyline. */
+export function polylineDistance(p, pts) {
+  let d = Infinity;
+  for (let i = 1; i < pts.length; i++) d = Math.min(d, segmentDistance(p, pts[i - 1], pts[i]));
+  return pts.length === 1 ? Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) : d;
+}
+
+/** Points on a circle arc from angle a0 to a1 (radians, anticlockwise when a1 > a0), about every `step` metres. */
+export function arcPoints([cx, cy], r, a0, a1, step = 0.3) {
+  const n = Math.max(2, Math.ceil((Math.abs(a1 - a0) * r) / step));
+  return Array.from({ length: n + 1 }, (_, i) => { const a = a0 + ((a1 - a0) * i) / n; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; });
+}
+
+/** The arc through three points (start, a point on it, end), or null when they are in a line. */
+export function arcThrough(p, q, r, step = 0.3) {
+  const ax = p[0], ay = p[1], bx = q[0], by = q[1], cx = r[0], cy = r[1];
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (Math.abs(d) < 1e-9) return null;
+  const ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d;
+  const uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d;
+  const R = Math.hypot(ax - ux, ay - uy);
+  const ang = (x, y) => Math.atan2(y - uy, x - ux);
+  const a0 = ang(ax, ay), am = ang(bx, by);
+  let a1 = ang(cx, cy);
+  // go from a0 to a1 the way that passes am
+  const norm = (a) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  const ccw = norm(am - a0) < norm(a1 - a0);
+  a1 = ccw ? a0 + norm(a1 - a0) : a0 - norm(a0 - a1);
+  return { centre: [ux, uy], r: R, a0, a1, pts: arcPoints([ux, uy], R, a0, a1, step) };
+}
+
+/** Left and right edges of a wall of thickness t along a polyline (mitred joints, capped mitres). */
+export function wallEdges(pts, t) {
+  const h = t / 2, L = [], R = [];
+  const nrm = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [-dy / l, dx / l]; };
+  for (let i = 0; i < pts.length; i++) {
+    const n0 = i > 0 ? nrm(pts[i - 1], pts[i]) : null, n1 = i < pts.length - 1 ? nrm(pts[i], pts[i + 1]) : null;
+    let n = n0 && n1 ? [n0[0] + n1[0], n0[1] + n1[1]] : (n0 ?? n1);
+    const l = Math.hypot(n[0], n[1]) || 1;
+    n = [n[0] / l, n[1] / l];
+    const k = n0 && n1 ? Math.min(3, 1 / Math.max(0.2, n[0] * n1[0] + n[1] * n1[1])) : 1;
+    L.push([pts[i][0] + n[0] * h * k, pts[i][1] + n[1] * h * k]);
+    R.push([pts[i][0] - n[0] * h * k, pts[i][1] - n[1] * h * k]);
+  }
+  return { L, R };
+}
+
+/** The closed plan outline of a wall along a polyline. */
+export function wallOutline(pts, t) {
+  const { L, R } = wallEdges(pts, t);
+  return [...L, ...R.reverse()];
+}
+
+/** Length of a polyline. */
+export function polylineLength(pts) {
+  let s = 0;
+  for (let i = 1; i < pts.length; i++) s += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return s;
+}
+
+/** The mesh of a free wall: { vertices, faces } in plan coordinates, z up. */
+export function freeWallMesh(w) {
+  const { L, R } = wallEdges(w.pts, w.t), n = w.pts.length, v = [];
+  for (const [x, y] of L) v.push([x, y, 0]);
+  for (const [x, y] of R) v.push([x, y, 0]);
+  for (const [x, y] of L) v.push([x, y, w.h]);
+  for (const [x, y] of R) v.push([x, y, w.h]);
+  const l0 = (i) => i, r0 = (i) => n + i, l1 = (i) => 2 * n + i, r1 = (i) => 3 * n + i, f = [];
+  for (let i = 0; i < n - 1; i++) {
+    f.push([l0(i), l0(i + 1), l1(i + 1), l1(i)]);          // left face
+    f.push([r0(i + 1), r0(i), r1(i), r1(i + 1)]);          // right face
+    f.push([l1(i), l1(i + 1), r1(i + 1), r1(i)]);          // top
+    f.push([l0(i + 1), l0(i), r0(i), r0(i + 1)]);          // bottom
+  }
+  f.push([r0(0), l0(0), l1(0), r1(0)], [l0(n - 1), r0(n - 1), r1(n - 1), l1(n - 1)]);   // ends
+  return { vertices: v, faces: f };
+}
+

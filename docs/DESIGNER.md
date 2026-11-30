@@ -172,7 +172,7 @@ The designer's visitors and staff behave as in the simulation. Both the evaluati
   - exploration: discoveries, runs, forgetting, mix-ups, searches.
 
   Pieces are named in log lines.
-- **D29. Live view.** *Walk visitors* runs the crowd in the 3D view, with a visitor count, *＋ Visitor*, *＋ Staff*, pause (Space) and a speed of ×1, ×2 or ×4. It shows:
+- **D29. Live view.** *Walk visitors* runs the crowd in the 3D view, with a visitor count, *＋ Visitor*, *＋ Staff*, pause (Space), a speed from ×1 to ×16, and the visits of D38. It shows:
   - agents with labels carrying their main movement relation (M10);
   - personal-space rings on stopped agents, or on everyone (an option);
   - a red ring 1 m outside the footprint of a piece with an open call, and a dashed line from its staff member to the visitor;
@@ -206,7 +206,7 @@ The designer works like the CAD and modelling programs that architects and inter
   - **Checks while dragging:**
     - *outside* (not wholly inside one gallery, or within 0.1 m of its walls) and *overlap* (with another piece) turn the piece red and are not allowed: the piece goes back on drop;
     - *passage* (no walkable way left between the gallery's doors, with the keep-clear zones) turns it amber and is allowed with a warning.
-  - **Turn:** R and Shift+R turn a free-standing piece by 15°.
+  - **Turn:** ] and [ turn a free-standing piece by 15° (see D37 for move, rotate and scale).
   - **Properties palette** (docked at the top of the side panel, so it never covers the drawing): X, Y, rotation (degrees), width, depth, height (from the model when there is one), priority, footprint and guard-ring areas, and the current issues. Values are applied when allowed.
   - **Undo:** Ctrl+Z and Ctrl+Y undo and redo moves, turns, property changes, models and measurements.
   - **Evaluate this layout:** scores the layout as edited, with the same evaluation as D15–D16. After an edit, the score shown is marked as being for the layout before.
@@ -219,7 +219,7 @@ The designer works like the CAD and modelling programs that architects and inter
 
     Keys: T, I, P; Z zooms to the extents.
   - **On-screen aids:** a scale bar, a north arrow, and the cursor's X/Y in metres in the status bar.
-  - **Layers:** gallery floors, walls, doors and swings, exhibits, gallery labels, narrative route, guard rings, screen ranges, measurements, grid, imported building model, agents. A section cut at 1.2 m shows the plan as cut.
+  - **Layers:** gallery floors, walls, doors and swings, exhibits, gallery labels, narrative route, guard rings, screen ranges, measurements, grid on the floor, backdrop grid (D37), imported building model, agents. A section cut at 1.2 m shows the plan as cut.
   - **Snapping:** to a grid (none, 0.1, 0.25, 0.5 or 1 m), and to endpoints and centres: site corners, wall ends, door edges and centres, piece corners and centres, and measurement points. A marker shows the snap; S toggles snapping.
 - **D34. Proximity, seen.**
   - **On the plan:**
@@ -238,6 +238,49 @@ The designer works like the CAD and modelling programs that architects and inter
   - **Area (A):** a polygon, with its area and perimeter.
 
   Click to add points (snapped as in D33). Double-click or Enter finishes, Backspace removes the last point, and Esc cancels, then leaves the tool. Measurements stay until cleared, undo like edits, and export to the DXF on A-ANNO-DIMS.
+
+## Walls off the grid, move/rotate/scale, visits (D36–D38)
+
+- **D36. Walls off the grid.** Galleries still grow on the 1 m grid (D9–D10), but walls need not follow it. A *free wall* is a polyline (straight, angled or curved) with a thickness and a height, laid over the grid. After placement, Emerge adds three gestures, each an option in the Emerge tab:
+  - **Rotunda:** a curved wall around the central (priority 4+) free-standing piece of a dedicated gallery.
+    - It stands 1.1 m outside the piece's keep-clear zone, and is open toward each of the gallery's doors (2.6 m openings).
+    - Where the whole circle does not fit, the arcs that do fit wrap the piece: at least 1.5 m each, and at least 40% of the circle in all.
+    - The piece may be moved to the middle of its gallery for it, if that place is allowed (D32).
+  - **Splayed passage:** two 1.3 m walls at 45°, flaring from the jambs of each door between galleries into the gallery it leads to.
+  - **Chamfered corner:** a 1.2 m wall at 45° across each convex corner of galleries over 24 m², where both walls run straight past it and no door is near.
+
+  A gesture is kept only where it fits and leaves the layout usable:
+  - **Fit:** it stays inside its gallery, clear of the gallery's walls, other free walls and doors. It keeps out of free-standing pieces' keep-clear zones, and 0.45 m from wall pieces.
+  - **Use:** visitors can still reach every gallery, the exit, and every piece (a free-standing piece within 2.2 m of its footprint, a wall piece within 2.2 m), from the entrance.
+
+  You can also draw walls:
+  - **L:** straight walls (click points; double-click or Enter finishes);
+  - **C:** curved walls (click the start, the end, then a point on the curve: the arc through the three).
+
+  Free walls work like any other wall:
+  - **Crowd:** they close every 0.5 m cell-to-cell step they cross, for walking and for sight (D25, E2).
+  - **Pieces:** a piece may not stand in one (*overlap*), and they count in the passage check (D32).
+  - **Exports:** they are in the OBJ and 3DM as meshes on A-WALL, and in the DXF as outlines on A-WALL.
+  - **Issues:** a free wall is checked for *outside* (off the floor), *overlap* (through a piece) and *passage* (it stops visitors reaching a gallery, the exit or a piece). The first two are not allowed; the third warns.
+- **D37. Move, rotate, scale.** A tool palette on the left holds the tools, with icons:
+  - **Select (Q):** click selects; dragging turns and pans the view.
+  - **Move (W, the default):** drag a piece or a wall. A red arrow (X, east) and a green arrow (Y, north) move along one axis; the square at the centre moves freely. Positions snap to the grid while snapping is on.
+  - **Rotate (E):** drag around the ring. 15° steps while snapping is on, else 1°. Wall pieces do not turn.
+  - **Scale (R):** drag a corner handle away from or toward the centre: one factor (0.2–5) for width, depth and height, in 0.05 steps while snapping is on. A model's mesh and footprint scale with it, and the program takes the new size.
+  - **Draw:** wall (L), curved wall (C), distance (D), area (A), clear measurements.
+
+  The tools work the same on pieces and on free walls, with the checks of D32 and D36 live while dragging. Properties of a wall: centre, thickness, height, length, delete. **Delete** removes a selected wall, and **[** / **]** turn the selection by 15°. A faint **backdrop grid** (1 m and 5 m lines, fading with distance) lies under the building, on its own layer.
+- **D38. Visits and forgetting, live.** In the live view:
+  - **Visits:** each visitor comes for several visits (2, 3, 4 by default, 6, or no limit), away for a set time between them (90 s by default). Its memory fades while it is away (PLACE_MEMORY.md PM2: half-life 75 s × (1 + visits)).
+  - **Arrivals:** a new visitor arrives for each one that leaves for good (an option, on by default), so the floor never empties.
+  - **Seeing memory:**
+    - each visitor's window shows its memory of each gallery as a bar, with the 20% line below which the gallery is forgotten at the start of the next visit, and the visit number;
+    - for 8 s after a visitor forgets galleries or mixes up places, its label says so, and labels carry the visit number;
+    - the Rules tab explains the memory rule and lists visitors with galleries fading below 20% or places mixed up;
+    - the status bar counts visitors away, galleries forgotten and mix-ups.
+  - **Speed:** ×1, ×2, ×4, ×8 or ×16.
+
+  The evaluation (D15) is unchanged: two visits, 120 s apart, no new arrivals.
 
 ## Export (D18–D20)
 
@@ -269,7 +312,7 @@ The designer works like the CAD and modelling programs that architects and inter
     - `program.js`, `sites.js`, `importers.js`;
     - `layout.js` (growth and doors), `placement.js`;
     - `crowd.js` (every agent behaviour, D22–D28), `evaluate.js`, `emerge.js` (the loop), `live.js` (the live view, D29);
-    - `shapes.js` (footprints and piece models, D30–D31), `edit.js` (moving pieces, D32), `measure.js` (D35);
+    - `shapes.js` (footprints and piece models, D30–D31), `edit.js` (moving pieces, D32), `measure.js` (D35), `freewalls.js` (walls off the grid, D36);
     - `export-obj.js`, `export-dxf.js`, `export-3dm.js`.
 
     The page is `designer.html` with `js/designer/app.js`. The evaluation reuses `js/exploration.js`, `js/memory.js` and `js/explorer.js` from the simulation, which stay parity-tested against Python. The designer itself is JavaScript-only.

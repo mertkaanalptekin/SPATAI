@@ -3,6 +3,7 @@
 import { KINDS } from './program.js';
 import { edgeKey } from './sites.js';
 import { footprintDistance } from './geometry.js';
+import { polylineDistance } from './shapes.js';
 
 const KEEP_CLEAR = 1.2;    // = evaluate.js: visitors keep this far from free-standing pieces
 
@@ -40,8 +41,9 @@ export function galleryWalls(site, cells, gi) {
 }
 
 /** Whether the 0.5 m points of a gallery, minus the keep-clear zones of `pieces`, join all its doors. */
-export function passable(pts, doorPts, pieces) {
-  const free = pts.filter((q) => pieces.every((o) => footprintDistance(q, o) >= KEEP_CLEAR));
+export function passable(pts, doorPts, pieces, freeWalls = []) {
+  // D36: points within 0.3 m of a free wall are not walkable, so no step crosses one
+  const free = pts.filter((q) => pieces.every((o) => footprintDistance(q, o) >= KEEP_CLEAR) && freeWalls.every((w) => polylineDistance(q, w.pts) >= 0.3));
   const key = (q) => `${Math.round(q[0] * 4)},${Math.round(q[1] * 4)}`;
   const set = new Map(free.map((q) => [key(q), q]));
   const starts = doorPts.map((d) => {

@@ -4,7 +4,7 @@
 import { KINDS } from './program.js';
 import { edgeKey } from './sites.js';
 import { sharedRuns } from './layout.js';
-import { footprintPolygon, polygonDistance, toPlan } from './shapes.js';
+import { footprintPolygon, freeWallMesh, polygonDistance, toPlan } from './shapes.js';
 
 export const WALL_T = 0.2;
 export const DOOR_H = 2.4;
@@ -147,6 +147,7 @@ export function solids(layout, placement) {
     const r = d.axis === 'v' ? [d.at - h, d.from, d.at + h, d.to] : [d.from, d.at - h, d.to, d.at + h];
     out.push({ layer: 'A-WALL', name: `Lintel ${d.id}`, ...boxMesh(rectCorners(r), DOOR_H, H) });
   }
+  for (const w of layout.freeWalls ?? []) out.push({ layer: 'A-WALL', name: `Wall ${w.id} (${w.kind})`, ...freeWallMesh(w) });   // D36
   const names = new Map(layout.program.pieces.map((p) => [p.id, p.name]));
   for (const p of placement.placed) out.push(pieceSolid(p, `${p.id} ${names.get(p.id)}`));
   return out;

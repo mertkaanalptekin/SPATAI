@@ -34,8 +34,10 @@ export class Crowd {
    * @param staff     staff count (default: one per three galleries, 1-4)
    * @param revisitGap seconds a visitor is away between run 1 and run 2
    * @param limits    { run1, run2 } seconds before a run is cut short (headless evaluation)
+   * @param visits    visits per visitor before leaving for good (D38; Infinity: always comes back)
+   * @param flow      a new visitor arrives for each one that leaves for good (D38, live view)
    */
-  constructor(layout, placement, { seed = 1, visitors = 6, staff = null, every = 8, revisitGap = 120, limits = null } = {}) {
+  constructor(layout, placement, { seed = 1, visitors = 6, staff = null, every = 8, revisitGap = 120, limits = null, visits = 2, flow = false } = {}) {
     this.layout = layout;
     this.placement = placement;
     this.setup = visitorSetup(layout, placement);
@@ -45,6 +47,9 @@ export class Crowd {
     this.every = every;
     this.revisitGap = revisitGap;
     this.limits = limits;
+    this.visits = visits;
+    this.flow = flow;
+    this.nextSpawn = 0;
     this.toSpawn = visitors;
     this.spawned = 0;
     this.agents = [];
@@ -71,6 +76,7 @@ export class Crowd {
       gallery: layout.galleries.map(() => ({ entries: 0, memory: 0 })),
       seenHeat: new Float32Array(this.walls.nx * this.walls.ny), walkHeat: new Float32Array(this.walls.nx * this.walls.ny),
       trapped: 0, run1Time: 0, run1Done: 0, finished: 0, inversions: 0, stops: 0, stopTime: 0, calls: 0, screenOn: 0,
+      forgotten: 0, mixedUp: 0, returns: 0,
     };
     const nStaff = staff ?? Math.min(4, Math.max(1, Math.round(layout.galleries.length / 3)));
     for (let i = 0; i < nStaff; i++) this.addStaff();
@@ -118,7 +124,14 @@ export class Crowd {
     while (this.byId.has(`V${n}`)) n++;
     const id = `V${n}`;
     const a = this.base(id, 'visitor', this.setup.start);
-    a.ex = this.setup.newVisitor(id, this.r, (kind, text) => this.emit(kind === 'run' ? 'run' : 'explore', this.named(`${id} ${text}`), [id]));
+    a.ex = this.setup.newVisitor(id, this.r, (kind, text) => {
+      // D38: forgetting and mixing up, counted and flashed on the visitor
+      const forgot = /^has forgotten (.*)$/.exec(text), mixed = /^mixes up (.*)$/.exec(text);
+      if (forgot) { const n = forgot[1].split(', ').length; this.stats.forgotten += n; a.forgot = (a.forgot ?? 0) + n; a.flash = { t: this.t, kind: 'forgot', text: this.named(forgot[1]) }; }
+      if (mixed && !(a.flash?.kind === 'forgot' && a.flash.t === this.t)) a.flash = { t: this.t, kind: 'mixed', text: this.named(mixed[1]) };
+      if (mixed) this.stats.mixedUp += 1;
+      this.emit(kind === 'run' ? 'run' : 'explore', this.named(`${id} ${text}`), [id]);
+    });
     a.t0 = this.t; a.run1End = null; a.run2Start = null; a.firstEntry = new Map(); a.seen = new Set();
     a.heading = this.insideHeading();
     a.ex.runStart = this.t;
@@ -315,7 +328,7 @@ export class Crowd {
   // --- one step ------------------------------------------------------------------------------
   step(dt) {
     this.t += dt;
-    if (this.spawned < this.toSpawn && this.t >= this.spawned * this.every) this.addVisitor();
+    if (this.spawned < this.toSpawn && this.t >= Math.max(this.spawned * this.every, this.nextSpawn)) this.addVisitor();
     for (const a of this.agents) {
       if (a.away && this.t >= a.awayUntil) { a.away = false; a.anchor = [...a.pos]; a.anchorT = this.t; this.replan(a); }
     }
@@ -323,6 +336,8 @@ export class Crowd {
     for (const a of this.agents) if (this.active(a)) this.personalSpace(a, dt);
     for (const a of this.agents) if (this.active(a)) this.move(a, dt);
     for (const a of this.agents) if (this.active(a)) this.afterMove(a, dt);
+    // visitors who left for good a minute ago are dropped from the floor (they stay in byId for their logs)
+    if (this.flow && Math.floor(this.t / 10) !== Math.floor((this.t - dt) / 10)) this.agents = this.agents.filter((a) => !(a.gone && this.t - a.goneT > 60));
     this.guardClock += dt;
     if (this.guardClock >= GUARD_EVERY) { this.guardClock = 0; this.runGuard(); this.runScreens(GUARD_EVERY); }
     this.sampleClock += dt;
@@ -492,20 +507,24 @@ export class Crowd {
       if (a.run1End === null) { a.run1End = this.t; this.stats.run1Time += this.t - a.t0; this.stats.run1Done++; }
       return this.leave(a);
     }
-    if (ex.phase === 'reset' && ex.run === 1 && a.run1End === null) {
-      a.run1End = this.t; this.stats.run1Time += this.t - a.t0; this.stats.run1Done++;
-      for (const [id, s] of this.stats.piece) s.memory += ex.landmarkStrength(id, this.t);
-      for (const g of this.layout.galleries) this.stats.gallery[g.index].memory += ex.roomStrength(g.id, this.t);
-      const order = [...a.firstEntry].sort((x, y) => x[1] - y[1]).map(([gi]) => gi);
-      for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) if (order[i] > order[j]) this.stats.inversions++;
-      // away for a while (off the floor), then back at the entrance for run 2
+    if (ex.phase === 'reset' && a.handledRun !== ex.run) {
+      a.handledRun = ex.run;
+      if (ex.run === 1 && a.run1End === null) {
+        a.run1End = this.t; this.stats.run1Time += this.t - a.t0; this.stats.run1Done++;
+        for (const [id, s] of this.stats.piece) s.memory += ex.landmarkStrength(id, this.t);
+        for (const g of this.layout.galleries) this.stats.gallery[g.index].memory += ex.roomStrength(g.id, this.t);
+        const order = [...a.firstEntry].sort((x, y) => x[1] - y[1]).map(([gi]) => gi);
+        for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) if (order[i] > order[j]) this.stats.inversions++;
+      }
+      if (ex.run >= this.visits) return this.leave(a);
+      // away for a while (off the floor, memory fading), then back at the entrance for the next visit
       a.pos = [...this.setup.start]; a.wps = []; a.pause = 0; a.room = null; a.stopFor = null; a.vel = [0, 0];
       a.away = true; a.awayUntil = this.t + this.revisitGap;
+      this.stats.returns++;
       this.tracker.tracks.delete(a.id); this.tracker.current.delete(a.id);
-      this.emit('run', `${a.id} leaves; back in ${this.revisitGap} s for a second visit`, [a.id]);
+      this.emit('run', `${a.id} leaves after visit ${ex.run}; back in ${Math.round(this.revisitGap)} s for visit ${ex.run + 1}`, [a.id]);
       return;
     }
-    if (ex.phase === 'reset' && ex.run >= 2) return this.leave(a);
     if (this.limits && ex.run === 1 && this.t - a.t0 > this.limits.run1 && a.run1End === null) ex.finishExploring();
     if (ex.run === 2 && a.run2Start === null) {
       a.run2Start = this.t;
@@ -528,8 +547,10 @@ export class Crowd {
 
   leave(a) {
     a.gone = true;
+    a.goneT = this.t;
     this.stats.finished++;
-    this.emit('action', `${a.id} leaves the exhibition`, [a.id]);
+    this.emit('action', `${a.id} leaves the exhibition${a.ex ? ` after ${a.ex.run} visit${a.ex.run === 1 ? '' : 's'}` : ''}`, [a.id]);
+    if (this.flow && a.role === 'visitor') { this.toSpawn++; this.nextSpawn = this.t + this.every; }   // D38: someone new comes in
   }
 
   crowding() {
@@ -552,6 +573,8 @@ export class Crowd {
       stopped: this.agents.filter((a) => this.active(a) && a.stopFor).length, calls: this.guard.calls.size,
       screensOn: this.screens.filter((s) => s.on).length, screens: this.screens.length,
       exploring: vis.filter((a) => a.ex.phase === 'explore').length, onRoute: vis.filter((a) => a.ex.phase === 'route').length,
+      away: this.agents.filter((a) => a.role === 'visitor' && a.away && !a.gone).length,
+      forgotten: this.stats.forgotten, mixedUp: this.stats.mixedUp, returns: this.stats.returns,
     };
   }
 }

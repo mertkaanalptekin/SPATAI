@@ -2,7 +2,7 @@
 
 import { KINDS } from './program.js';
 import { distToRun, galleryWalls, passable } from './placement.js';
-import { footprintPolygon, pointInPolygon } from './shapes.js';
+import { footprintPolygon, pointInPolygon, segmentSegmentDistance } from './shapes.js';
 
 const WALL_CLEAR = 0.1;     // a free-standing piece keeps this far inside its gallery's walls
 
@@ -76,10 +76,13 @@ export function pieceIssues(layout, placement, piece) {
     if (o.id === piece.id) continue;
     if (polygonsOverlap(poly, footprintPolygon(o))) { issues.push('overlap'); break; }
   }
+  // D36: a piece may not stand in a free wall
+  const fw = layout.freeWalls ?? [];
+  if (!issues.includes('overlap') && fw.some((w) => w.pts.slice(1).some((b, i) => poly.some((a, j) => segmentSegmentDistance(a, poly[(j + 1) % poly.length], w.pts[i], b) < w.t / 2 + 0.05)))) issues.push('overlap');
   if (!KINDS[piece.kind]?.wall) {
     const doors = layout.doors.filter((d) => d.a === gi || d.b === gi).map((d) => d.centre);
     const others = placement.placed.filter((o) => !o.wall && o.id !== piece.id && o.gallery === gi);
-    if (!passable(galleryPoints(layout, gi), doors, [...others, piece])) issues.push('passage');
+    if (!passable(galleryPoints(layout, gi), doors, [...others, piece], fw)) issues.push('passage');
   }
   return issues;
 }
@@ -104,6 +107,18 @@ export function withPiece(placement, piece) {
 
 export const ISSUE_TEXT = {
   outside: 'must stand wholly inside one gallery, clear of its walls',
-  overlap: 'overlaps another piece',
+  overlap: 'overlaps another piece or a wall',
   passage: 'blocks the way between this gallery’s doors (with its 1.2 m keep-clear zone)',
 };
+
+/** D37: a piece scaled by f about its centre (all three dimensions; a model's mesh and hull too). */
+export function scalePiece(piece, f) {
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const out = { ...piece, w: r3(piece.w * f), d: r3(piece.d * f), h: r3(piece.h * f) };
+  if (piece.model) {
+    const m = piece.model;
+    out.model = { ...m, positions: m.positions.map((p) => p.map((v) => r3(v * f))), hull: m.hull.map((p) => p.map((v) => r3(v * f))), w: out.w, d: out.d, h: out.h };
+    out.hull = out.model.hull;
+  }
+  return out;
+}

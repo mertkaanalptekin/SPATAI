@@ -329,3 +329,114 @@ test('D35 measurements: chains, areas, snapping', () => {
   const text = exportDXF(L, P, { measures: [{ type: 'dist', pts: [[1, 1], [5, 1]] }, { type: 'area', pts: [[1, 1], [3, 1], [3, 3]] }] });
   assert.match(text, /\n1\n4\.00\n/); assert.match(text, /2\.00 m2/);
 });
+
+// --- D36-D38: walls off the grid, move/rotate/scale, visits and memory --------------------------
+import { arcPoints, arcThrough, polygonArea, polylineLength, segmentSegmentDistance, wallOutline } from '../../../js/designer/shapes.js';
+import { gestures, reachable, transformWall, wallCentre, wallIssues } from '../../../js/designer/freewalls.js';
+import { scalePiece } from '../../../js/designer/edit.js';
+import { layoutAndPlace } from '../../../js/designer/emerge.js';
+
+const placedOn = (site, opts = {}) => {
+  const gs = galleriesFor(program);
+  return layoutAndPlace(site, program, gs, grow(site, gs, { seed: 1, narrative: true }), { seed: 1, ...opts });
+};
+
+test('D36 wall geometry: arcs through three points, segment distances, outlines', () => {
+  const a = arcThrough([0, 0], [2, 2], [4, 0]);
+  assert.ok(Math.abs(a.r - 2) < 1e-9 && Math.abs(a.centre[0] - 2) < 1e-9);
+  for (const p of a.pts) assert.ok(Math.abs(Math.hypot(p[0] - 2, p[1]) - 2) < 1e-9);
+  assert.ok(a.pts.some((p) => p[1] > 1.9), 'the arc passes the middle point');
+  assert.equal(arcThrough([0, 0], [1, 1], [2, 2]), null, 'three points in a line make no arc');
+  assert.equal(segmentSegmentDistance([0, 0], [2, 2], [0, 2], [2, 0]), 0);
+  assert.ok(Math.abs(segmentSegmentDistance([0, 0], [1, 0], [0, 1], [1, 1]) - 1) < 1e-12);
+  assert.equal(wallOutline([[0, 0], [4, 0]], 0.2).length, 4);
+  assert.ok(Math.abs(polylineLength(a.pts) - Math.PI * 2) < 0.05, 'a half circle of radius 2');
+});
+
+test('D36 gestures: curved, angled and chamfered walls that keep every way open', () => {
+  const site = mockSites()[0];
+  const { layout, placement } = placedOn(site);
+  const kinds = new Set(layout.freeWalls.map((w) => w.kind));
+  assert.deepEqual([...kinds].sort(), ['chamfer', 'rotunda', 'splay']);
+  assert.ok(reachable(layout, placement), 'visitors reach every gallery, the exit and every piece');
+  // a rotunda wraps its piece: every point of it is the same distance from the piece
+  const rot = layout.freeWalls.filter((w) => w.kind === 'rotunda');
+  const p = placement.placed.find((q) => q.id === rot[0].around);
+  const r0 = Math.hypot(rot[0].pts[0][0] - p.x, rot[0].pts[0][1] - p.y);
+  for (const w of rot) for (const q of w.pts) assert.ok(Math.abs(Math.hypot(q[0] - p.x, q[1] - p.y) - r0) < 1e-6);
+  // splays and chamfers are at 45°
+  for (const w of layout.freeWalls.filter((x) => x.kind !== 'rotunda')) {
+    const [a, b] = w.pts, ang = Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) % (Math.PI / 2);
+    assert.ok(Math.abs(ang - Math.PI / 4) < 1e-9, `${w.id} is at 45°`);
+  }
+  // none goes through a piece
+  for (const w of layout.freeWalls) assert.ok(!wallIssues(layout, placement, w).includes('overlap'), w.id);
+  // gestures can be switched off
+  assert.equal(placedOn(site, { gestures: { rotunda: false, splay: false, chamfer: false } }).layout.freeWalls.length, 0);
+});
+
+test('D36 free walls block walking and sight, and export', () => {
+  const site = mockSites()[1];
+  const { layout, placement } = placedOn(site, { gestures: {} });
+  // a drawn wall across a whole gallery between two of its doors makes the passage issue
+  const before = simWalls(layout);
+  const g = layout.galleries[2], d = layout.doors.find((x) => x.b === g.index);
+  const c = d.centre, n = d.axis === 'v' ? [1, 0] : [0, 1], t = d.axis === 'v' ? [0, 1] : [1, 0];
+  const side = galleryAt(layout, [c[0] + n[0] * 0.5, c[1] + n[1] * 0.5]) === g.index ? 1 : -1;
+  const m = [c[0] + n[0] * side * 0.8, c[1] + n[1] * side * 0.8];
+  const wall = { id: 'U1', kind: 'drawn', gallery: g.index, pts: [[m[0] - t[0] * 3, m[1] - t[1] * 3], [m[0] + t[0] * 3, m[1] + t[1] * 3]], t: 0.15, h: 3 };
+  const L2 = { ...layout, freeWalls: [wall] };
+  const after = simWalls(L2);
+  let blocked = 0;
+  for (let k = 0; k < before.blockE.length; k++) blocked += (after.blockE[k] - before.blockE[k]) + (after.blockN[k] - before.blockN[k]);
+  assert.ok(blocked >= 10, `the wall closes the steps it crosses (${blocked})`);
+  // a closed ring of wall around a piece, beyond its viewing distance, shuts visitors out
+  const ringFor = (fp) => {
+    const reach = Math.max(...footprintPolygon(fp).map(([x, y]) => Math.hypot(x - fp.x, y - fp.y)));
+    return { ...wall, id: 'U2', pts: arcPoints([fp.x, fp.y], reach + 2.6, 0, 2 * Math.PI) };
+  };
+  const rings = placement.placed.filter((x) => !x.wall).map(ringFor).filter((r) => !wallIssues(layout, placement, r).includes('outside'));
+  assert.ok(rings.length > 0);
+  for (const r of rings) assert.ok(wallIssues(layout, placement, r).includes('passage'), 'a piece walled in cannot be reached');
+  // it exports: an extra A-WALL polyline in the DXF and an object in the OBJ
+  const count = (txt) => (txt.match(/POLYLINE\n8\nA-WALL/g) ?? []).length;
+  assert.equal(count(exportDXF(L2, placement)), count(exportDXF(layout, placement)) + 1);
+  assert.match(exportOBJ(L2, placement), /U1/);
+  // a wall through a piece overlaps it
+  const q = placement.placed.find((x) => !x.wall);
+  assert.ok(wallIssues(layout, placement, { ...wall, pts: [[q.x - 2, q.y], [q.x + 2, q.y]] }).includes('overlap'));
+  assert.ok(pieceIssues({ ...layout, freeWalls: [{ ...wall, pts: [[q.x - 2, q.y], [q.x + 2, q.y]] }] }, placement, q).includes('overlap'), 'and the piece sees the wall');
+});
+
+test('D37 move, rotate and scale: walls and pieces', () => {
+  const w = { id: 'U1', kind: 'drawn', pts: [[0, 0], [4, 0]], t: 0.15, h: 3 };
+  assert.deepEqual(wallCentre(transformWall(w, { dx: 1, dy: 2 })), [3, 2]);
+  const r = transformWall(w, { rot: Math.PI / 2 });
+  assert.ok(Math.abs(r.pts[0][0] - 2) < 1e-9 && Math.abs(r.pts[0][1] + 2) < 1e-9, 'turned about its centre');
+  assert.ok(Math.abs(polylineLength(transformWall(w, { scale: 1.5 }).pts) - 6) < 1e-9);
+  const p = { id: 'X', x: 5, y: 5, rot: 0, w: 2, d: 1, h: 2 };
+  assert.deepEqual([scalePiece(p, 1.5).w, scalePiece(p, 1.5).d, scalePiece(p, 1.5).h], [3, 1.5, 3]);
+  const m = pieceModel(parseOBJ('v 0 0 0\nv 2 0 0\nv 0 0 -1\nv 0 1 0\nf 1 2 3\nf 1 2 4'), { up: 'y' });
+  const pm = scalePiece({ ...p, w: m.w, d: m.d, h: m.h, model: m, hull: m.hull }, 2);
+  assert.deepEqual([pm.w, pm.d, pm.h], [4, 2, 2]);
+  assert.ok(Math.abs(Math.abs(polygonArea(pm.hull)) - 4 * Math.abs(polygonArea(m.hull))) < 1e-6, 'the model\'s footprint scales too');
+});
+
+test('D38 visits and arrivals: visitors keep coming back, memory fades and is forgotten', () => {
+  const { layout, placement } = placedOn(mockSites()[0]);
+  const run = (opts, T) => { const c = new Crowd(layout, placement, { seed: 7, visitors: 6, every: 4, ...opts }); while (c.t < T) c.step(0.05); return c; };
+  // the old live view: two visits, then gone for good, nobody new
+  const old = run({ visits: 2, revisitGap: 20 }, 1200);
+  // now: four visits, 90 s away, a new visitor for each who leaves
+  const now = run({ visits: 4, revisitGap: 90, flow: true }, 1200);
+  const onFloor = (c) => c.summary().visitors + c.summary().away;
+  assert.ok(onFloor(now) >= 5, `the floor stays busy (${onFloor(now)} visitors)`);
+  assert.ok(onFloor(now) > onFloor(old));
+  assert.ok(now.stats.returns > old.stats.returns, 'more returns');
+  assert.ok(now.stats.forgotten > 0, `galleries are forgotten (${now.stats.forgotten})`);
+  assert.ok([...now.byId.values()].some((a) => a.ex?.run >= 3), 'visitors on their third visit or later');
+  assert.ok([...now.byId.values()].some((a) => a.forgot > 0), 'a visitor has forgotten a gallery');
+  // the evaluation is unchanged: two visits, no flow
+  const ev = run({ visits: 2, revisitGap: 120 }, 400);
+  assert.equal(ev.toSpawn, 6);
+});

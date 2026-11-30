@@ -8,6 +8,7 @@ import { footprintPolygon, offsetOutline } from './shapes.js';
 import { PREP_STYLE, PREPOSITIONS, describe } from '../movement.js';
 import { PERSONAL_SPACE_M } from '../proximity.js';
 import { PHASE_LABEL } from '../explorer.js';
+import { FORGET_BELOW, HALF_LIFE } from '../memory.js';
 
 export const LOG_CATEGORY = {
   rule: 'rules', off: 'rules', action: 'rules', warn: 'rules', prox: 'proximity', enter: 'location',
@@ -18,14 +19,15 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const P = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
 
 export class LiveView {
-  constructor({ scene, layout, placement, pieceMeshes, screenRings = new Map(), visitors = 10, windowsEl, seed = 7 }) {
+  constructor({ scene, layout, placement, pieceMeshes, screenRings = new Map(), visitors = 10, windowsEl, seed = 7, visits = 4, away = 90, flow = true }) {
     this.screenRings = screenRings;   // D34: the screens' 2.5 m ranges, lit while ON
     this.scene = scene;
     this.layout = layout;
     this.placement = placement;
     this.pieceMeshes = pieceMeshes;
     this.windowsEl = windowsEl;
-    this.crowd = new Crowd(layout, placement, { seed, visitors, every: 4, revisitGap: 20 });
+    // D38: visitors come back for several visits (memory fading while they are away), and new ones keep arriving
+    this.crowd = new Crowd(layout, placement, { seed, visitors, every: 4, revisitGap: away, visits, flow });
     this.group = new THREE.Group();
     scene.add(this.group);
     this.agentObj = new Map();     // id → { body, cone, ring, label }
@@ -109,6 +111,15 @@ export class LiveView {
   render() {
     const c = this.crowd;
     const open = new Set(this.wins.map((w) => w.id));
+    if (this.agentObj.size > c.agents.length) {   // visitors dropped from the floor
+      const live = new Set(c.agents.map((a) => a.id));
+      for (const [id, o] of this.agentObj) {
+        if (live.has(id)) continue;
+        for (const m of [o.body, o.cone, o.ring, o.label]) { this.group.remove(m); if (m.isCSS2DObject) m.element.remove(); m.geometry?.dispose?.(); m.material?.dispose?.(); }
+        this.pickables.splice(this.pickables.indexOf(o.body), 1);
+        this.agentObj.delete(id);
+      }
+    }
     for (const a of c.agents) {
       const o = this.objFor(a);
       const show = c.active(a);
@@ -126,7 +137,10 @@ export class LiveView {
       // label: the agent, and its primary movement relation (M10)
       const rel = c.tracker.primaryOf(a.id);
       const glyph = rel ? `<span class="mv-k ${rel.preposition}">${PREP_STYLE[rel.preposition].glyph}</span> ${esc(this.pieceName.get(rel.entity) ?? rel.entity)}` : '';
-      const html = `${esc(a.id)}${a.stopFor ? ' ⏸' : ''}${a.mode === 'duty' ? ' ⚑' : ''}${glyph ? ` ${glyph}` : ''}`;
+      // D38: for 8 s after a visitor forgets or mixes up places, its label says so
+      const fl = a.flash && c.t - a.flash.t < 8 ? a.flash : null;
+      const flash = fl ? `<span class="mem-flash ${fl.kind}">${fl.kind === 'forgot' ? '⌀ forgot' : '≈ mixed up'} ${esc(fl.text.length > 38 ? `${fl.text.slice(0, 36)}…` : fl.text)}</span>` : '';
+      const html = `${esc(a.id)}${a.ex ? `<sup>${a.ex.run}</sup>` : ''}${a.stopFor ? ' ⏸' : ''}${a.mode === 'duty' ? ' ⚑' : ''}${glyph ? ` ${glyph}` : ''}${flash}`;
       if (o.el.innerHTML !== html) o.el.innerHTML = html;
     }
     // screens (the power-on rule)
@@ -262,7 +276,7 @@ export class LiveView {
     el.setAttribute('aria-label', `${id} window`);
     el.innerHTML = `<header class="win-head"><span class="chip visitor" data-f="role"></span><b>${esc(id)}</b><span class="win-sub" data-f="sub"></span>
       <button class="x" data-win-close="${esc(id)}" title="Close (Esc)" aria-label="Close">×</button></header>
-      <div class="win-prox" data-f="prox"></div><div class="win-move" data-f="move"></div><div class="win-explore" data-f="explore"></div>
+      <div class="win-prox" data-f="prox"></div><div class="win-move" data-f="move"></div><div class="win-mem" data-f="mem"></div><div class="win-explore" data-f="explore"></div>
       <div class="win-cap">Activity</div><ol class="act" data-act></ol>`;
     this.windowsEl.append(el);
     w = { id, el, shown: 0 };
@@ -286,6 +300,7 @@ export class LiveView {
     f.sub = `${esc(c.galleryName.get(a.room) ?? (a.away ? 'away' : '—'))}${a.gone ? ' · left' : a.away ? ' · away until the next visit' : ''}${a.stopFor ? ` · ⏸ stopped for ${esc(a.stopFor.id)}` : ''}${
       a.mode === 'duty' ? ' · on call' : a.mode === 'step' ? ' · stepping back' : a.mode === 'aside' ? ' · giving way' : ''}`;
     f.prox = this.proximityLine(a);
+    f.mem = this.memoryBars(a);
     const rels = [...c.tracker.relationsOf(a.id)].sort((x, y) => PREPOSITIONS.indexOf(x.preposition) - PREPOSITIONS.indexOf(y.preposition) || x.distance - y.distance);
     f.move = rels.length ? rels.slice(0, 6).map((r) => `<span class="mv-chip ${r.preposition}" title="${esc(describe(a.id, { ...r, entity: this.pieceName.get(r.entity) ?? r.entity }))}">${PREP_STYLE[r.preposition].glyph} ${esc(this.pieceName.get(r.entity) ?? r.entity)}</span>`).join('')
       : '<span class="rel">no movement relation right now</span>';
@@ -310,6 +325,24 @@ export class LiveView {
     }
     while (ol.children.length > 80) ol.lastChild.remove();
     w.shown = list.length;
+  }
+
+  /**
+   * D38: how strongly the visitor remembers each gallery it knows, fading as time passes, with the
+   * forgetting line at 20%: below it, the gallery is forgotten when the next visit starts.
+   */
+  memoryBars(a) {
+    if (!a.ex) return '';
+    const ex = a.ex, t = this.crowd.t;
+    const rows = this.layout.galleries.filter((g) => ex.traces.has(g.id)).map((g) => {
+      const s = ex.roomStrength(g.id, t), known = ex.map.rooms.includes(g.id), tr = ex.traces.get(g.id);
+      const half = HALF_LIFE * (1 + tr.visits);
+      return `<div class="mem-row${known ? '' : ' gone'}${s < FORGET_BELOW && known ? ' weak' : ''}" title="${esc(g.name)}: ${Math.round(s * 100)}% · ${tr.visits} visit${tr.visits === 1 ? '' : 's'} · fades by half every ${Math.round(half)} s${known ? '' : ' · forgotten'}">
+        <span>${esc(g.id)}</span><div class="mem-bar"><i style="width:${Math.round(s * 100)}%"></i><b style="left:${FORGET_BELOW * 100}%"></b></div><small>${known ? `${Math.round(s * 100)}%` : 'forgotten'}</small></div>`;
+    });
+    if (!rows.length) return '';
+    const away = a.away && !a.gone ? ` · away, back in ${Math.max(0, Math.ceil(a.awayUntil - t))} s` : '';
+    return `<div class="win-cap">Memory of galleries <span class="rel">visit ${ex.run}${away}</span></div>${rows.join('')}`;
   }
 
   /** D34: how close the agent is to the nearest agent, footprint and screen, against the rules. */

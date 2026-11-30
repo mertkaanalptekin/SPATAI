@@ -24,21 +24,12 @@
     <span class="spacer"></span>
     <!-- D33: views and CAD-style tools -->
     <span class="seg" role="group" aria-label="View">
-      <button data-view="plan" title="Plan: top orthographic, north up (T)">Plan</button><button data-view="axo" title="Axonometric: orthographic, orbit to turn (I)">Axo</button><button data-view="persp" class="on" title="Perspective (P)">3D</button>
+      <button data-view="plan" title="Plan: top orthographic, north up (T)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="1"/><path d="M3 10h7v7M10 3v4"/></svg><span>Plan</span></button><button data-view="axo" title="Axonometric: orthographic, orbit to turn (I)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l7 4v8l-7 4-7-4V6z"/><path d="M3 6l7 4 7-4M10 10v8"/></svg><span>Axo</span></button><button data-view="persp" class="on" title="Perspective (P)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5l12-2v14L4 15z"/><path d="M4 10h12" stroke-dasharray="2 1.6"/></svg><span>3D</span></button>
     </span>
     <button class="icon" data-act="fit" title="Zoom extents (Z)" aria-label="Zoom extents">⤢</button>
     <div class="menu" data-keep-open>
       <button class="menu-btn" aria-haspopup="menu" aria-expanded="false">Layers <span class="chev">▾</span></button>
       <div class="menu-pop" role="menu" hidden data-out="layers-menu"></div>
-    </div>
-    <div class="menu">
-      <button class="menu-btn" aria-haspopup="menu" aria-expanded="false">Measure <span class="chev">▾</span></button>
-      <div class="menu-pop" role="menu" hidden>
-        <button role="menuitem" data-tool="dist">Distance <span class="k">click points, double-click or Enter to finish (D)</span></button>
-        <button role="menuitem" data-tool="area">Area <span class="k">click corners, double-click or Enter to close (A)</span></button>
-        <hr>
-        <button role="menuitem" data-act="clear-measures">Clear measurements</button>
-      </div>
     </div>
     <div class="menu" data-keep-open>
       <button class="menu-btn" aria-haspopup="menu" aria-expanded="false">Snap <span class="chev">▾</span></button>
@@ -66,12 +57,29 @@
     <h3>Navigate</h3>
     <p>Left-drag orbits (Axo, 3D) · right-drag pans · wheel zooms · <b>T</b> plan · <b>I</b> axonometric · <b>P</b> perspective · <b>Z</b> zoom extents.</p>
     <h3>Edit pieces</h3>
-    <p>Click a piece to select it, drag to move it (wall pieces follow the walls) · <b>R</b> / <b>Shift+R</b> turn by 15° · type exact values in Properties · <b>Ctrl+Z</b> / <b>Ctrl+Y</b> undo, redo · <b>Esc</b> deselect. Red means the place is not allowed (outside a gallery, overlapping); amber means it blocks the way between doors.</p>
+    <p>The palette on the left: <b>Q</b> select · <b>W</b> move (drag the red or green arrow to move along one axis) · <b>E</b> rotate · <b>R</b> scale. Click a piece or a wall, then drag it or its handles. Wall pieces follow the walls · <b>[</b> / <b>]</b> turn by 15° · exact values in Properties · <b>Delete</b> removes a selected wall · <b>Ctrl+Z</b> / <b>Ctrl+Y</b> undo, redo · <b>Esc</b> deselect. Red: not allowed (outside, overlapping); amber: it blocks a way visitors need.</p>
+    <h3>Walls</h3>
+    <p><b>L</b> straight walls: click points, double-click or <b>Enter</b> to finish · <b>C</b> curved wall: click its start, its end, then a point on the curve. Emerge adds angled and curved walls by itself (Emerge tab: rotundas, splayed passages, chamfered corners).</p>
     <h3>Measure</h3>
     <p><b>D</b> distance (a chain of points with a running total) · <b>A</b> area and perimeter · click to add points, double-click or <b>Enter</b> to finish, <b>Backspace</b> removes the last point, <b>Esc</b> cancels · points snap to the grid and to wall ends, doors and piece corners (<b>S</b> toggles). Measurements export to the DXF on A-ANNO-DIMS.</p>
     <h3>Proximity</h3>
     <p>Red rings: the 1 m guard ring around each free-standing piece, following its footprint · faint circles: 2.5 m screen ranges · amber rings: personal space of stopped agents · dashed amber line: staff on the way to a visitor.</p>
   </div>
+
+  <!-- D37: the tool palette -->
+  <nav id="palette" class="panel" aria-label="Tools">
+    <button data-mode="select" title="Select (Q): click to select, drag to look around"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3l10 6.5-4.6 1 2.6 5.2-1.8.9-2.6-5.2L5 15z"/></svg></button>
+    <button data-mode="move" class="on" title="Move (W): drag a piece or wall; drag an arrow to move along one axis"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v16M2 10h16"/><path d="M10 2l-2.5 2.5M10 2l2.5 2.5M10 18l-2.5-2.5M10 18l2.5-2.5M2 10l2.5-2.5M2 10l2.5 2.5M18 10l-2.5-2.5M18 10l-2.5 2.5"/></svg></button>
+    <button data-mode="rotate" title="Rotate (E): drag around the selection; [ and ] turn by 15°"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 6.5A6.5 6.5 0 1 0 16.5 11"/><path d="M15.8 2.5v4.3h-4.3"/></svg></button>
+    <button data-mode="scale" title="Scale (R): drag away from or toward the selection's centre"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="9" width="8" height="8" rx="1"/><path d="M8 3h9v9" stroke-dasharray="2 1.6"/><path d="M11 9l5-5M12.5 4H16v3.5"/></svg></button>
+    <hr>
+    <button data-tool="wall" title="Wall (L): click points; double-click or Enter to finish"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16l5-9 9 3"/><path d="M3 16l5-9 9 3" stroke-width="4" opacity=".35"/></svg></button>
+    <button data-tool="arc" title="Curved wall (C): click its start, its end, then a point on the curve"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16C4 7 10 4 17 5"/><path d="M3 16C4 7 10 4 17 5" stroke-width="4" opacity=".35"/></svg></button>
+    <hr>
+    <button data-tool="dist" title="Measure distance (D)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 13.5l11-11 4 4-11 11z"/><path d="M6 10l1.5 1.5M8.5 7.5l2 2M11 5l1.5 1.5"/></svg></button>
+    <button data-tool="area" title="Measure area (A)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 5-2 9H5z" fill="currentColor" fill-opacity=".18"/></svg></button>
+    <button data-act="clear-measures" title="Clear measurements"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11"/></svg></button>
+  </nav>
 
   <aside id="drawer" class="panel">
     <div class="drawer-tabs" role="tablist" aria-label="Steps">
@@ -83,7 +91,7 @@
       <button role="tab" data-tab="log" aria-selected="false">Log</button>
       <button class="caret-btn" data-act="collapse" aria-expanded="true" title="Show / hide the panel"><span class="caret">▾</span></button>
     </div>
-      <!-- D32: the Properties palette of the selected piece, docked in the panel -->
+    <!-- D32: the Properties palette of the selection, docked in the panel -->
     <section id="props" hidden aria-label="Properties">
       <header><b>Properties</b><span class="rel" data-out="props-kind"></span><button class="x" data-act="deselect" aria-label="Close" title="Deselect (Esc)">×</button></header>
       <div data-out="props"></div>
@@ -153,6 +161,12 @@
         <button data-act="quick">Quick layout</button>
         <button data-act="evaluate" title="Score the layout as it is now, with your edits (D32)">Evaluate this layout</button>
       </div>
+      <div class="row" role="group" aria-label="Wall gestures">
+        <span class="rel">Walls off the grid (D36):</span>
+        <label class="chk" title="A curved wall around the central piece of a dedicated gallery"><input type="checkbox" data-gesture="rotunda" checked> Rotundas</label>
+        <label class="chk" title="Angled walls flaring from each passage into the next gallery"><input type="checkbox" data-gesture="splay" checked> Splayed passages</label>
+        <label class="chk" title="45° walls across gallery corners"><input type="checkbox" data-gesture="chamfer" checked> Chamfered corners</label>
+      </div>
       <div class="progress" data-out="progress" hidden><i></i></div>
       <div class="msg" data-out="emerge-msg"></div>
       <div data-out="score"></div>
@@ -168,7 +182,12 @@
         <button data-act="walk-add-visitor" title="A visitor arrives at the entrance">＋ Visitor</button>
         <button data-act="walk-add-staff" title="A staff member takes a post">＋ Staff</button>
         <button class="icon" data-act="walk-pause" title="Pause / resume (Space)" aria-label="Pause">⏸</button>
-        <button class="icon speed" data-act="walk-speed" title="Speed: ×1, ×2, ×4" aria-label="Speed">×1</button>
+        <button class="icon speed" data-act="walk-speed" title="Speed: ×1, ×2, ×4, ×8, ×16" aria-label="Speed">×1</button>
+      </div>
+      <div class="row">
+        <label class="field" title="How many times each visitor comes; between visits they are away and their memory fades (D38)">Visits <select data-in="walk-visits"><option>2</option><option>3</option><option selected>4</option><option>6</option><option value="Infinity">no limit</option></select></label>
+        <label class="field narrow" title="Seconds away between visits: memory fades by half every 75 s × (1 + visits)">Away, s <input type="number" data-in="walk-away" value="90" min="10" max="900" step="10"></label>
+        <label class="chk" title="A new visitor arrives for each one that leaves for good"><input type="checkbox" data-in="walk-flow" checked> Keep visitors arriving</label>
       </div>
       <div class="row">
         <label class="chk"><input type="checkbox" data-in="cones-all"> Vision cones for everyone</label>
@@ -203,6 +222,9 @@
       <h3>Screens</h3>
       <p class="rule-text">A visitor within <b>2.5 m</b> in the screen's gallery, fewer than <b>20</b> there → <b>ON</b>; OFF 3 s after.</p>
       <div data-out="rule-screens"></div>
+      <h3>Memory</h3>
+      <p class="rule-text">Each gallery a visitor knows fades by half every <b>75 s × (1 + visits)</b>. At the start of a visit, galleries below <b>20%</b> are <b>forgotten</b> (unseen again), and weakly remembered pieces are <b>mixed up</b>: believed up to 4 m from where they are.</p>
+      <div data-out="rule-memory"></div>
       <p class="hint" data-out="rule-hint">Walk visitors (Emerge tab) to see the rules live.</p>
     </div>
 

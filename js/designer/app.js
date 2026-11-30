@@ -18,8 +18,9 @@ import { layoutAndPlace } from './emerge.js';
 import { LiveView, LOG_CATEGORY } from './live.js';
 import { SCREEN_RADIUS } from './crowd.js';
 import { PERSONAL_SPACE_M } from '../proximity.js';
-import { footprintPolygon, offsetOutline, pieceModel, polygonArea } from './shapes.js';
-import { ISSUE_TEXT, galleryAt, movePiece, pieceIssues, withPiece } from './edit.js';
+import { arcThrough, footprintPolygon, freeWallMesh, offsetOutline, pieceModel, polygonArea, polylineLength } from './shapes.js';
+import { FREE_T, GESTURES, WALL_KIND_TEXT, transformWall, wallCentre, wallIssues } from './freewalls.js';
+import { ISSUE_TEXT, galleryAt, movePiece, pieceIssues, scalePiece, withPiece } from './edit.js';
 import { label as measureLabel, snapToGrid, snapToPoints, summary as measureSummary } from './measure.js';
 
 const RHINO_URL = 'https://cdn.jsdelivr.net/npm/rhino3dm@8.17.0/rhino3dm.module.min.js';
@@ -46,6 +47,7 @@ const state = {
   layers: null, snapOn: true, snapEnds: true, grid: 0.5,
   selected: null, drag: null, tool: null, draft: null, hover: null, measures: [],
   undo: [], redo: [], modelFor: null,
+  mode: 'move', selWall: null, gestures: { ...GESTURES },   // D36-D37
 };
 const BLOCKING = ['outside', 'overlap'];   // D32: a move with these issues is not allowed; 'passage' only warns
 state.site = state.sites[0];
@@ -92,7 +94,7 @@ const pickables = [];
 const LAYER_DEFS = [
   ['floors', 'Gallery floors'], ['walls', 'Walls'], ['doors', 'Doors and swings'], ['exhibits', 'Exhibits'],
   ['labels', 'Gallery labels'], ['route', 'Narrative route'], ['guard', 'Guard rings (1 m)'], ['screens', 'Screen ranges (2.5 m)'],
-  ['dims', 'Measurements'], ['grid', 'Grid (1 m)'], ['model', 'Imported building model'], ['agents', 'Agents'],
+  ['dims', 'Measurements'], ['grid', 'Grid on the floor (1 m)'], ['backdrop', 'Backdrop grid'], ['model', 'Imported building model'], ['agents', 'Agents'],
   ['section', 'Section cut at 1.2 m'],
 ];
 state.layers = Object.fromEntries(LAYER_DEFS.map(([k]) => [k, k !== 'section']));
@@ -100,6 +102,26 @@ const groups = Object.fromEntries(LAYER_DEFS.filter(([k]) => !['agents', 'sectio
 for (const g of Object.values(groups)) scene.add(g);
 const LAYOUT_GROUPS = ['floors', 'walls', 'doors', 'exhibits', 'labels', 'route', 'guard', 'screens'];
 const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1.2);   // keeps what is below 1.2 m
+
+// D37: a faint backdrop grid beyond the building (1 m and 5 m lines, fading with distance)
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uCentre: { value: new THREE.Vector3() }, uRadius: { value: 80 }, uColor: { value: new THREE.Color(0x8592a3) } },
+  vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `
+    uniform vec3 uCentre; uniform float uRadius; uniform vec3 uColor; varying vec3 vW;
+    float line(float size) { vec2 c = vW.xz / size; vec2 g = abs(fract(c - 0.5) - 0.5) / fwidth(c); return 1.0 - min(min(g.x, g.y), 1.0); }
+    void main() {
+      float fade = 1.0 - smoothstep(uRadius * 0.35, uRadius, distance(vW.xz, uCentre.xz));
+      float a = (line(1.0) * 0.07 + line(5.0) * 0.16) * fade;
+      if (a < 0.004) discard;
+      gl_FragColor = vec4(uColor, a);
+    }`,
+}));
+backdrop.rotation.x = -Math.PI / 2;
+backdrop.position.y = -0.02;
+backdrop.renderOrder = -1;
+groups.backdrop.add(backdrop);
 
 function applyLayers() {
   for (const [k, g] of Object.entries(groups)) g.visible = state.layers[k];
@@ -208,10 +230,16 @@ function renderSite() {
   zoomExtents();
 }
 
-/** The width of the view the drawer leaves free (wide screens only). */
-function freeWidth() {
+/** The panels at the sides of the view (wide screens only): the tool palette left, the drawer right. */
+function sidePanels() {
   const drawer = $('#drawer'), w = window.innerWidth;
-  return w > 900 && !drawer.classList.contains('collapsed') ? w - drawer.offsetWidth - 20 : w;
+  if (w <= 900) return { left: 0, right: 0 };
+  return { left: 56, right: drawer.classList.contains('collapsed') ? 0 : drawer.offsetWidth + 20 };
+}
+/** The width of the view the side panels leave free. */
+function freeWidth() {
+  const { left, right } = sidePanels();
+  return window.innerWidth - left - right;
 }
 
 /** D33: zoom extents — the whole site in view, from the current view's direction. */
@@ -233,6 +261,8 @@ function zoomExtents() {
   }
   fitView();
   controls.update();
+  backdrop.material.uniforms.uCentre.value.copy(P(cx, cy, 0));
+  backdrop.material.uniforms.uRadius.value = Math.max(s.nx, s.ny) * 2.2 + 20;
   sun.position.copy(P(cx - 30, cy - 40, 60));
   sun.target.position.copy(P(cx, cy, 0));
   const half = Math.max(s.nx, s.ny) * 0.9;
@@ -291,7 +321,7 @@ function renderLayout() {
     const [x, y] = galleryLabelPoint(L, g.index);
     groups.labels.add(label(`gal ly-labels${g.dedicated ? ' ded' : ''}`, `${esc(g.id)} ${esc(g.name)}<small>${esc(g.sectionName)} · ${g.area} m²</small>`, P(x, y, 0.2)));
   }
-  for (const sol of solids(L, { placed: [] })) {
+  for (const sol of solids({ ...L, freeWalls: [] }, { placed: [] })) {
     if (sol.layer !== 'A-WALL') continue;
     const m = new THREE.Mesh(solidGeometry(sol), wallMat);
     m.castShadow = true; m.receiveShadow = true;
@@ -313,6 +343,8 @@ function renderLayout() {
   const dg = new THREE.BufferGeometry();
   dg.setAttribute('position', new THREE.Float32BufferAttribute(swing, 3));
   groups.doors.add(new THREE.LineSegments(dg, new THREE.LineBasicMaterial({ color: 0x7fe0a0, transparent: true, opacity: 0.8 })));
+  wallObjs.clear(); wallPickables.length = 0;
+  for (const w of L.freeWalls ?? []) addWallObjs(w);
   for (const p of state.placement.placed) addPieceObjs(p);
   // Narrative route
   const route = narrativeRoute(L);
@@ -326,6 +358,30 @@ function renderLayout() {
   renderStatus();
   renderProps();
 }
+
+// D36: free walls (angled, curved, drawn): their own meshes, so they can be picked and edited
+const wallObjs = new Map(), wallPickables = [];
+const FREE_COLOR = { rotunda: 0xc9b99a, splay: 0xb4bfcc, chamfer: 0xa8b3c1, drawn: 0xd0c4ad };
+function addWallObjs(w) {
+  const m = new THREE.Mesh(solidGeometry(freeWallMesh(w)), new THREE.MeshStandardMaterial({ color: FREE_COLOR[w.kind] ?? 0xb4bfcc, roughness: 0.8, transparent: true, opacity: 0.92 }));
+  m.material.userData.own = 0x000000;
+  m.castShadow = true; m.receiveShadow = true;
+  m.userData.wall = w.id;
+  groups.walls.add(m);
+  wallObjs.set(w.id, m);
+  wallPickables.push(m);
+  if (w.id === state.selWall) m.material.emissive.setHex(0x1f6f9a);
+}
+function refreshWall(w) {
+  const m = wallObjs.get(w.id);
+  if (m) { groups.walls.remove(m); m.geometry.dispose(); m.material.dispose(); wallPickables.splice(wallPickables.indexOf(m), 1); wallObjs.delete(w.id); }
+  if (w.pts) addWallObjs(w);
+}
+function tintWall(id, how) {
+  const m = wallObjs.get(id);
+  if (m) m.material.emissive.setHex({ selected: 0x1f6f9a, bad: 0x8a1c28, warn: 0x8a5a10 }[how] ?? 0x000000);
+}
+const wallById = (id) => state.layout?.freeWalls?.find((w) => w.id === id);
 
 /** A piece's mesh, label, guard ring (1 m outside its footprint) and, for screens, its 2.5 m range. */
 function addPieceObjs(p) {
@@ -454,15 +510,23 @@ function quickLayout() {
   const gals = galleriesFor(state.program);
   const seed = Number(input('seed').value) || 1;
   const cells = grow(state.site, gals, { seed, narrative: state.program.narrative });
-  const lp = layoutAndPlace(state.site, state.program, gals, cells, { seed });
+  const lp = layoutAndPlace(state.site, state.program, gals, cells, { seed, gestures: state.gestures });
   state.layout = lp.layout;
   state.placement = lp.placement;
   state.result = null; state.evaluation = null; state.history = null;
   newLayout();
-  out('emerge-msg').innerHTML = `<span class="ok">Laid out ${state.layout.galleries.length} galleries without evaluation.</span>${warnings()}`;
+  out('emerge-msg').innerHTML = `<span class="ok">Laid out ${state.layout.galleries.length} galleries${wallSummary()} without evaluation.</span>${warnings()}`;
   out('score').innerHTML = '';
   out('pieces-result').innerHTML = ''; renderGalleries();
   renderLayout();
+}
+
+/** " with 2 curved, 9 splayed and 10 chamfer walls" */
+function wallSummary() {
+  const n = { rotunda: 0, splay: 0, chamfer: 0, drawn: 0 };
+  for (const w of state.layout?.freeWalls ?? []) n[w.kind]++;
+  const parts = [n.rotunda && `${n.rotunda} curved`, n.splay && `${n.splay} splayed`, n.chamfer && `${n.chamfer} chamfer`, n.drawn && `${n.drawn} drawn`].filter(Boolean);
+  return parts.length ? ` with ${parts.join(', ')} wall${parts.length > 1 || Object.values(n).reduce((a, b) => a + b) > 1 ? 's' : ''} off the grid` : '';
 }
 
 function warnings() {
@@ -499,19 +563,19 @@ function emergeLayout() {
     else if (m.type === 'done') {
       state.busy = false; bar.hidden = true;
       const b = m.best;
-      state.layout = { site: s, program: state.program, cells: Int16Array.from(b.cells), doors: b.doors, missing: b.missing, galleries: b.galleries };
+      state.layout = { site: s, program: state.program, cells: Int16Array.from(b.cells), doors: b.doors, missing: b.missing, galleries: b.galleries, freeWalls: b.freeWalls ?? [] };
       state.placement = b.placement;
       newLayout();
       state.result = b.result;
       state.evaluation = b.evaluation;
       state.history = m.history;
       state.bestRound = b.round;
-      out('emerge-msg').innerHTML = `<span class="ok">Done in ${((performance.now() - t0) / 1000).toFixed(1)} s: best of ${1 + 3 * (rounds - 1)} layouts (round ${b.round + 1}).</span>${warnings()}`;
+      out('emerge-msg').innerHTML = `<span class="ok">${wallSummary() ? `Galleries${wallSummary()}. ` : ''}Done in ${((performance.now() - t0) / 1000).toFixed(1)} s: best of ${1 + 3 * (rounds - 1)} layouts (round ${b.round + 1}).</span>${warnings()}`;
       renderLayout(); renderResults();
     }
   };
   worker.postMessage({ site: { name: s.name, nx: s.nx, ny: s.ny, mask: Array.from(s.mask), height: s.height, entrance: s.entrance, exit: s.exit, cuts: [...s.cuts], source: s.source },
-    program: state.program, opts: { rounds, visitors, seed } });
+    program: state.program, opts: { rounds, visitors, seed, gestures: state.gestures } });
 }
 
 /** A new layout: the selection and the undo history belong to the old one. Measurements stay. */
@@ -552,7 +616,7 @@ function evaluateLayout() {
     }
   };
   worker.postMessage({ type: 'evaluate', site: { name: s.name, nx: s.nx, ny: s.ny, mask: Array.from(s.mask), height: s.height, entrance: s.entrance, exit: s.exit, cuts: [...s.cuts], source: s.source },
-    program: state.program, layout: { cells: Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries },
+    program: state.program, layout: { cells: Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries, freeWalls: L.freeWalls ?? [] },
     placement: state.placement, opts: { visitors, seed } });
 }
 
@@ -588,7 +652,7 @@ function renderStatus() {
   if (state.result) parts.push(`score ${state.result.total.toFixed(1)}`);
   if (state.walk) {
     const s = state.walk.crowd.summary();
-    parts.push(`${s.visitors} visitors · ${s.staff} staff · ${s.stopped} stopped · ${s.calls} artwork call${s.calls === 1 ? '' : 's'} · ${s.screensOn}/${s.screens} screens on · ${s.exploring} exploring, ${s.onRoute} on a route${state.walk.paused ? ' · paused' : ''}`);
+    parts.push(`${s.visitors} visitors${s.away ? ` (+${s.away} away)` : ''} · ${s.staff} staff · ${s.stopped} stopped · ${s.calls} artwork call${s.calls === 1 ? '' : 's'} · ${s.screensOn}/${s.screens} screens on · ${s.exploring} exploring, ${s.onRoute} on a route · ${s.forgotten} galleries forgotten, ${s.mixedUp} mix-ups${state.walk.paused ? ' · paused' : ''}`);
   }
   out('status').innerHTML = parts.map(esc).join('<span class="sep">·</span>');
   out('export-hint').textContent = L ? `Exports the ${L.galleries.length} galleries of the current layout, with walls ${state.site.height.toFixed(1)} m high.` : 'Emerge or lay out galleries first.';
@@ -600,7 +664,8 @@ function startWalk() {
   stopWalk();
   deselect(); cancelDrag();
   state.walk = new LiveView({ scene, layout: state.layout, placement: state.placement, pieceMeshes, screenRings,
-    visitors: Math.max(1, Math.min(60, Number(input('walk-n').value) || 10)), windowsEl: $('#windows') });
+    visitors: Math.max(1, Math.min(60, Number(input('walk-n').value) || 10)), windowsEl: $('#windows'),
+    visits: Number(input('walk-visits').value) || 4, away: Math.max(10, Number(input('walk-away').value) || 90), flow: input('walk-flow').checked });
   state.walk.conesForAll = input('cones-all').checked;
   state.walk.linesForAll = input('lines-all').checked;
   state.walk.spaceForAll = input('space-all').checked;
@@ -628,6 +693,7 @@ function renderRules() {
     out('rule-space').innerHTML = '';
     out('rule-guard').innerHTML = L ? `<p class="rule-text">${free.length} free-standing piece${free.length === 1 ? '' : 's'} with guard rings (red on the plan, layer “Guard rings”).</p>` : '';
     out('rule-screens').innerHTML = L ? `<p class="rule-text">${screens.length} screen${screens.length === 1 ? '' : 's'} with 2.5 m ranges (layer “Screen ranges”).</p>` : '';
+    out('rule-memory').innerHTML = '';
     out('rule-hint').hidden = false;
     return;
   }
@@ -646,6 +712,16 @@ function renderRules() {
   const PH = { waiting: 'waiting for staff', dispatched: 'staff on the way', stepping: 'stepping back' };
   out('rule-guard').innerHTML = `<p class="rule-text"><b>${c.guard.calls.size}</b> open call${c.guard.calls.size === 1 ? '' : 's'} · ${c.stats.calls} so far</p>${
     c.guard.calls.size ? `<table class="rules"><tbody>${[...c.guard.calls].map(([vid, call]) => `<tr><td>${esc(vid)}</td><td>${name(call.artwork)}</td><td>${PH[call.phase] ?? esc(call.phase)}${call.staff ? ` (${esc(call.staff)})` : ''}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  {   // D38: memory, live
+    const vis = c.agents.filter((a) => a.role === 'visitor' && !a.gone && a.ex);
+    const rows = vis.map((a) => {
+      const ex = a.ex, mem = ex.memoryStats(c.t);
+      return { a, mem, weak: [...ex.traces.keys()].filter((r) => ex.map.rooms.includes(r) && ex.roomStrength(r, c.t) < 0.2).length };
+    }).sort((x, y) => y.weak - x.weak || y.mem.mixed - x.mem.mixed).slice(0, 8);
+    out('rule-memory').innerHTML = `<p class="rule-text"><b>${c.stats.forgotten}</b> galleries forgotten · <b>${c.stats.mixedUp}</b> mix-ups · <b>${c.stats.returns}</b> returns so far</p>${
+      rows.length ? `<table class="rules"><tbody>${rows.map(({ a, mem, weak }) => `<tr><td>${esc(a.id)} <span class="rel">visit ${a.ex.run}${a.away ? ', away' : ''}</span></td><td>${mem.remembered}/${mem.known} remembered</td><td>${
+        weak ? `<span class="warn">${weak} fading below 20%</span>` : mem.mixed ? `<span class="warn">${mem.mixed} mixed up</span>` : '—'}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  }
   out('rule-screens').innerHTML = c.screens.length ? `<table class="rules"><tbody>${c.screens.map((s) => {
     let best = null;
     for (const a of act) if (a.role === 'visitor') { const d = Math.hypot(a.pos[0] - s.piece.x, a.pos[1] - s.piece.y); if (!best || d < best.d) best = { a, d }; }
@@ -747,6 +823,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (t.dataset.view) return setView(t.dataset.view);
+  if (t.dataset.mode) return setMode(t.dataset.mode);
   if (t.dataset.layer) { state.layers[t.dataset.layer] = !state.layers[t.dataset.layer]; return applyLayers(); }
   if (t.dataset.tool) return setTool(t.dataset.tool);
   if (t.dataset.snap) { state.snapEnds = !state.snapEnds; return renderSnapMenu(); }
@@ -805,7 +882,7 @@ document.addEventListener('click', (e) => {
     case 'walk-add-staff': if (!state.walk) startWalk(); state.walk.addStaff(); break;
     case 'walk-pause': if (state.walk) { state.walk.paused = !state.walk.paused; t.textContent = state.walk.paused ? '▶' : '⏸'; t.classList.toggle('on', state.walk.paused); } break;
     case 'walk-speed':
-      state.walkSpeed = (state.walkSpeed ?? 1) >= 4 ? 1 : (state.walkSpeed ?? 1) * 2;
+      state.walkSpeed = (state.walkSpeed ?? 1) >= 16 ? 1 : (state.walkSpeed ?? 1) * 2;
       t.textContent = `×${state.walkSpeed}`; t.classList.toggle('on', state.walkSpeed > 1);
       if (state.walk) state.walk.speed = state.walkSpeed;
       break;
@@ -831,6 +908,7 @@ document.addEventListener('change', async (e) => {
   if (t === input('cones-all')) { if (state.walk) state.walk.conesForAll = t.checked; return; }
   if (t === input('lines-all')) { if (state.walk) state.walk.linesForAll = t.checked; return; }
   if (t === input('space-all')) { if (state.walk) state.walk.spaceForAll = t.checked; return; }
+  if (t.dataset.gesture) { state.gestures[t.dataset.gesture] = t.checked; return stale('Wall gestures changed: lay out or emerge again to apply them.'); }
   if (t.dataset.propIn) return propChanged(t);
   if (t === input('piece-model') && t.files[0]) { await loadPieceModel(t.files[0]); t.value = ''; return; }
   if (t.dataset.logFilter) { out('log').classList.toggle(`hide-${t.dataset.logFilter}`, !t.checked); return; }
@@ -886,8 +964,8 @@ function fitView() {
   perspCam.aspect = aspect;
   const H = state.orthoH;
   Object.assign(orthoCam, { left: -H * aspect, right: H * aspect, top: H, bottom: -H });
-  const drawer = $('#drawer');
-  const shift = w > 900 && !drawer.classList.contains('collapsed') ? (drawer.offsetWidth + 20) / 2 : 0;
+  const { left, right } = sidePanels();
+  const shift = (right - left) / 2;   // centre the view in the space between the side panels
   for (const c of [perspCam, orthoCam]) {
     if (shift) c.setViewOffset(w, h, shift, 0, w, h); else c.clearViewOffset();
     c.updateProjectionMatrix();
@@ -974,20 +1052,30 @@ const issueText = (issues) => issues.map((i) => ISSUE_TEXT[i]).join('; ');
 
 function select(id) {
   if (state.selected && state.selected !== id) tint(state.selected, null);
+  if (state.selWall) { tintWall(state.selWall, null); state.selWall = null; }
   state.selected = id;
   if (id) tint(id, 'selected');
-  renderProps();
+  renderProps(); updateGizmo();
+}
+function selectWall(id) {
+  if (state.selected) { tint(state.selected, null); state.selected = null; }
+  if (state.selWall && state.selWall !== id) tintWall(state.selWall, null);
+  state.selWall = id;
+  if (id) tintWall(id, 'selected');
+  renderProps(); updateGizmo();
 }
 function deselect() { select(null); }
 
-function snapshot() { return structuredClone({ placement: state.placement, measures: state.measures, programInput: state.programInput }); }
+function snapshot() { return structuredClone({ placement: state.placement, measures: state.measures, programInput: state.programInput, freeWalls: state.layout?.freeWalls ?? [] }); }
 function pushUndo() { state.undo.push(snapshot()); if (state.undo.length > 60) state.undo.shift(); state.redo = []; updateUndoButtons(); }
 function restore(snap) {
   const progChanged = JSON.stringify(snap.programInput.pieces.map((p) => [p.w, p.d, p.h, p.priority, p.model?.name])) !== JSON.stringify(state.programInput.pieces.map((p) => [p.w, p.d, p.h, p.priority, p.model?.name]));
   state.placement = snap.placement; state.measures = snap.measures; state.programInput = snap.programInput;
+  if (state.layout) state.layout.freeWalls = snap.freeWalls;
+  if (state.selWall && !wallById(state.selWall)) state.selWall = null;
   if (progChanged) { renderProgram(); }
   if (state.selected && !state.placement?.placed.some((p) => p.id === state.selected)) state.selected = null;
-  renderLayout(); renderMeasures(); updateUndoButtons();
+  renderLayout(); renderMeasures(); updateUndoButtons(); updateGizmo();
 }
 function undo() { if (!state.undo.length || state.walk) return; state.redo.push(snapshot()); restore(state.undo.pop()); }
 function redo() { if (!state.redo.length || state.walk) return; state.undo.push(snapshot()); restore(state.redo.pop()); }
@@ -1013,22 +1101,84 @@ function commitPiece(piece, what) {
   refreshPiece(piece);
   if (issues.includes('passage')) flash(`<span class="warn">Allowed, but it ${esc(ISSUE_TEXT.passage)}.</span>`);
   edited(what);
-  renderProps();
+  renderProps(); updateGizmo();
   return issues;
 }
+/** D36-D37: apply a changed (or new) free wall if allowed; null `w.pts` with `remove` deletes it. */
+function commitWall(w, what, { remove = false } = {}) {
+  if (state.walk) { flash('Stop the walk to edit walls.'); return null; }
+  const L = state.layout;
+  if (remove) {
+    pushUndo();
+    L.freeWalls = L.freeWalls.filter((x) => x.id !== w.id);
+    snapCache = null; refreshWall({ id: w.id }); selectWall(null); edited(what);
+    return [];
+  }
+  const issues = wallIssues(L, state.placement, w);
+  const blocking = issues.filter((i) => BLOCKING.includes(i));
+  if (blocking.length) { flash(`<span class="no">Not applied:</span> the wall ${esc(blocking.map((i) => WALL_ISSUE[i]).join('; '))}.`); renderProps(); return issues; }
+  pushUndo();
+  L.freeWalls = L.freeWalls.some((x) => x.id === w.id) ? L.freeWalls.map((x) => (x.id === w.id ? w : x)) : [...L.freeWalls, w];
+  snapCache = null;
+  refreshWall(w);
+  if (issues.includes('passage')) flash(`<span class="warn">Allowed, but ${esc(WALL_ISSUE.passage)}.</span>`);
+  edited(what);
+  if (state.selWall === w.id) tintWall(w.id, 'selected');
+  renderProps(); updateGizmo();
+  return issues;
+}
+const WALL_ISSUE = {
+  outside: 'leaves the floor of the site',
+  overlap: 'runs through a piece',
+  passage: 'visitors can no longer reach every gallery, the exit or every piece',
+};
+
 const placedById = (id) => state.placement?.placed.find((p) => p.id === id);
 const programIndex = (id) => state.program.pieces.findIndex((p) => p.id === id);
 
 function rotateSelected(deg) {
+  const w = wallById(state.selWall);
+  if (w) { commitWall(transformWall(w, { rot: (deg * Math.PI) / 180 }), `Wall ${w.id} turned`); return; }
   const p = placedById(state.selected);
   if (!p) return;
   if (p.wall) { flash('Wall pieces face into their gallery; drag them along a wall instead.'); return; }
   commitPiece({ ...p, rot: p.rot + (deg * Math.PI) / 180 }, `${state.program.pieces[programIndex(p.id)]?.name ?? p.id} turned`);
 }
 
+/** D37: a scaled piece, committed, with the program's sizes (or model) following. */
+function commitScaledPiece(piece, what) {
+  const before = state.undo.length;
+  commitPiece(piece, what);
+  if (state.undo.length === before) return;
+  const i = programIndex(piece.id);
+  if (i < 0) return;
+  const pin = state.programInput.pieces[i];
+  if (piece.model) pin.model = piece.model; else Object.assign(pin, { w: piece.w, d: piece.d, h: piece.h });
+  normalize(); renderProgram();
+}
+
 const DEG = 180 / Math.PI;
-const norm360 = (a) => ((Math.round(a * DEG * 10) / 10) % 360 + 360) % 360;
+const norm360 = (a) => Number(((((a * DEG) % 360) + 360) % 360).toFixed(1)) % 360;
+function renderWallProps(w) {
+  const box = $('#props');
+  box.hidden = false;
+  const issues = wallIssues(state.layout, state.placement, w), c = wallCentre(w);
+  const g = state.layout.galleries[w.gallery];
+  out('props-kind').textContent = ` ${WALL_KIND_TEXT[w.kind] ?? 'wall'}`;
+  const num = (key, labelText, val, step, unit = 'm') => `<span>${labelText}</span><label class="pv"><input type="number" step="${step}" data-prop-in="${key}" value="${val}" aria-label="${labelText}"> <small>${unit}</small></label>`;
+  out('props').innerHTML = `<div class="props-grid">
+    <span>Wall</span><span class="ro">${esc(w.id)}${g ? ` <small class="rel">in ${esc(g.id)} ${esc(g.name)}</small>` : ''}</span>
+    ${num('wx', 'Centre X', c[0].toFixed(2), 0.05)}${num('wy', 'Centre Y', c[1].toFixed(2), 0.05)}
+    ${num('wt', 'Thickness', w.t.toFixed(2), 0.05)}${num('wh', 'Height', w.h.toFixed(2), 0.1)}
+    <span>Length</span><span class="ro">${polylineLength(w.pts).toFixed(2)} m · ${w.pts.length} points${w.kind === 'rotunda' ? ' · curved' : ''}</span>
+  </div>
+  <div class="props-issues">${issues.length ? issues.map((i) => `<span class="${BLOCKING.includes(i) ? 'no' : 'warn'}">⚠ ${esc(WALL_ISSUE[i])}</span>`).join('') : '<span class="ok">✓ allowed here</span>'}</div>
+  <div class="btns"><button data-prop="rot-">⟲ 15°</button><button data-prop="rot+">⟳ 15°</button><button data-prop="wall-del">Delete wall</button></div>`;
+}
+
 function renderProps() {
+  const sw = wallById(state.selWall);
+  if (sw) return renderWallProps(sw);
   const box = $('#props'), p = placedById(state.selected);
   if (!p) { box.hidden = true; return; }
   box.hidden = false;
@@ -1055,6 +1205,16 @@ function renderProps() {
 }
 
 function propChanged(t) {
+  const w = wallById(state.selWall);
+  if (w) {
+    const v = Number(t.value), key = t.dataset.propIn, c = wallCentre(w);
+    if (!Number.isFinite(v)) return renderProps();
+    if (key === 'wx') commitWall(transformWall(w, { dx: v - c[0] }), `Wall ${w.id} moved`);
+    if (key === 'wy') commitWall(transformWall(w, { dy: v - c[1] }), `Wall ${w.id} moved`);
+    if (key === 'wt' && v >= 0.05 && v <= 1) commitWall({ ...w, t: v }, `Wall ${w.id} thickened`);
+    if (key === 'wh' && v >= 0.3 && v <= state.site.height) commitWall({ ...w, h: v }, `Wall ${w.id} made ${v} m high`);
+    return;
+  }
   const p = placedById(state.selected);
   if (!p) return;
   const key = t.dataset.propIn, v = Number(t.value);
@@ -1082,6 +1242,13 @@ function propChanged(t) {
 }
 
 function propAction(act) {
+  const w = wallById(state.selWall);
+  if (w) {
+    if (act === 'rot-') rotateSelected(-15);
+    if (act === 'rot+') rotateSelected(15);
+    if (act === 'wall-del') commitWall(w, `Wall ${w.id} deleted`, { remove: true });
+    return;
+  }
   const p = placedById(state.selected);
   if (!p) return;
   if (act === 'rot-') rotateSelected(-15);
@@ -1101,8 +1268,9 @@ function cancelDrag() {
   if (!d) return;
   state.drag = null;
   controls.enabled = true;
-  if (d.piece) refreshPiece(placedById(d.id));
-  showSnap(null);
+  if (d.piece) { refreshPiece(placedById(d.id)); tint(d.id, 'selected'); }
+  if (d.wall) { refreshWall(wallById(d.id)); tintWall(d.id, 'selected'); }
+  showSnap(null); updateGizmo();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1161,16 +1329,32 @@ function applyModel(i, m, text) {
 function toolHint() {
   if (!state.tool) { hint.hidden = true; return; }
   const n = state.draft?.pts.length ?? 0;
+  if (state.tool === 'wall' || state.tool === 'arc') {
+    const len = n >= 2 ? polylineLength(draftWallPts(state.draft.pts) ?? []) : 0;
+    hint.innerHTML = state.tool === 'wall'
+      ? `<b>Wall</b> · click points${len ? ` · <b>${len.toFixed(2)} m</b>` : ''} · double-click or Enter to finish · Backspace undoes a point · Esc ${n ? 'cancels' : 'exits'}`
+      : `<b>Curved wall</b> · click its ${['start', 'end', 'bulge: a point on the curve'][Math.min(n, 2)]}${len ? ` · <b>${len.toFixed(2)} m</b>` : ''} · Esc ${n ? 'cancels' : 'exits'}`;
+    hint.hidden = false;
+    return;
+  }
   hint.innerHTML = state.tool === 'dist'
     ? `<b>Distance</b> · click points${n >= 2 ? ` · <b>${measureLabel({ type: 'dist', pts: state.draft.pts })}</b>` : ''} · double-click or Enter to finish · Backspace undoes a point · Esc ${n ? 'cancels' : 'exits'}`
     : `<b>Area</b> · click corners${n >= 3 ? ` · <b>${measureLabel({ type: 'area', pts: state.draft.pts })}</b>` : ''} · double-click or Enter to close · Backspace undoes a point · Esc ${n ? 'cancels' : 'exits'}`;
   hint.hidden = false;
 }
+/** The centre line of the wall being drawn: a polyline, or (curved) the arc through start, bulge and end. */
+function draftWallPts(pts) {
+  if (state.tool !== 'arc' || pts.length < 3) return pts;
+  return arcThrough(pts[0], pts[2], pts[1], 0.3)?.pts ?? pts;
+}
 function setTool(t) {
   if (state.tool === t) t = null;
+  if (t) { gizmoKey = ''; clear(gizmo); gizmoPick.length = 0; }
+  if ((t === 'wall' || t === 'arc') && !state.layout) { flash('Lay out galleries first, then draw walls in them.'); return; }
+  if ((t === 'wall' || t === 'arc') && state.walk) { flash('Stop the walk to draw walls.'); return; }
   state.tool = t;
   state.draft = t ? { type: t, pts: [] } : null;
-  deselect();
+  if (t) deselect(); else updateGizmo();   // leaving a tool keeps what was just drawn selected
   renderer.domElement.style.cursor = t ? 'crosshair' : '';
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
   if (!t) showSnap(null);
@@ -1179,6 +1363,17 @@ function setTool(t) {
 function finishDraft() {
   const d = state.draft;
   if (!d) return;
+  if ((d.type === 'wall' && d.pts.length >= 2) || (d.type === 'arc' && d.pts.length >= 3)) {
+    const pts = draftWallPts(d.pts).map((q) => [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]);
+    let n = 1;
+    while (wallById(`U${n}`)) n++;
+    const mid = pts[Math.floor(pts.length / 2)];
+    const w = { id: `U${n}`, kind: 'drawn', gallery: galleryAt(state.layout, mid), pts, t: FREE_T, h: Math.min(state.site.height, 3) };
+    state.draft = { type: d.type, pts: [] };
+    if (commitWall(w, `Wall ${w.id} drawn`)?.filter((i) => BLOCKING.includes(i)).length === 0) selectWall(w.id);
+    toolHint(); renderMeasures();
+    return;
+  }
   if ((d.type === 'dist' && d.pts.length >= 2) || (d.type === 'area' && d.pts.length >= 3)) {
     pushUndo();
     state.measures.push({ type: d.type, pts: d.pts.map((q) => [...q]) });
@@ -1191,7 +1386,18 @@ const DIM = { dist: 0xffe08a, area: 0xa8f0d0 };
 function renderMeasures() {
   clear(groups.dims);
   const all = [...state.measures];
-  if (state.draft?.pts.length) all.push({ ...state.draft, pts: state.hover ? [...state.draft.pts, state.hover] : state.draft.pts, draft: true });
+  if (state.draft?.pts.length && (state.draft.type === 'wall' || state.draft.type === 'arc')) {   // the wall being drawn
+    const pts = state.hover ? [...state.draft.pts, state.hover] : state.draft.pts;
+    const line = draftWallPts(pts);
+    if (line.length >= 2) {
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(line.map(([x, y]) => P(x, y, 0.07))), new THREE.LineBasicMaterial({ color: 0xd0c4ad, depthTest: false }));
+      l.renderOrder = 9;
+      groups.dims.add(l);
+      const last = line.at(-1);
+      groups.dims.add(label('dim ly-dims', `${polylineLength(line).toFixed(2)} m`, P(last[0], last[1], 0.3)));
+    }
+    if (state.tool) toolHint();
+  } else if (state.draft?.pts.length) all.push({ ...state.draft, pts: state.hover ? [...state.draft.pts, state.hover] : state.draft.pts, draft: true });
   for (const m of all) {
     const segs = [], pts = m.pts;
     const seg = (a, b) => { const A = P(a[0], a[1], 0.06), B = P(b[0], b[1], 0.06); segs.push(A.x, A.y, A.z, B.x, B.y, B.z); };
@@ -1239,32 +1445,168 @@ function groundAt(e) {
   const hit = new THREE.Vector3();
   return raycaster.ray.intersectPlane(ground, hit) ? [hit.x, -hit.z] : null;
 }
+// ---------------------------------------------------------------------------------------------
+// D37: move, rotate, scale — the same three tools for pieces and walls, with on-canvas gizmos
+// ---------------------------------------------------------------------------------------------
+function setMode(m) {
+  if (state.tool) setTool(null);
+  state.mode = m;
+  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+  updateGizmo();
+  flash({ select: '<b>Select</b> · click a piece or a wall; drag to look around', move: '<b>Move</b> · drag a piece or a wall, or an arrow to move along one axis',
+    rotate: '<b>Rotate</b> · drag around the selection (15° steps while snapping is on)', scale: '<b>Scale</b> · drag away from the centre to enlarge, toward it to shrink' }[m], 2500);
+}
+
+/** The selection's centre (plan), its footprint or wall outline, and what it is. */
+function selectionInfo() {
+  const w = wallById(state.selWall);
+  if (w) return { type: 'wall', id: w.id, c: wallCentre(w), poly: w.pts, rot: 0, obj: w };
+  const p = placedById(state.selected);
+  if (p) return { type: 'piece', id: p.id, c: [p.x, p.y], poly: footprintPolygon(p), rot: p.rot, obj: p, wallPiece: !!p.wall };
+  return null;
+}
+
+const gizmo = new THREE.Group(), gizmoPick = [];
+scene.add(gizmo);
+let gizmoKey = '';
+/** Rebuild the gizmo of the current mode around the selection, sized in screen pixels. */
+function updateGizmo(force = true) {
+  const info = selectionInfo();
+  const key = info ? `${state.mode}|${info.id}|${info.c.map((v) => v.toFixed(3))}|${info.rot.toFixed(3)}|${info.poly.length}|${Math.round(state.ppm * 10)}` : '';
+  if (!force && key === gizmoKey) return;
+  gizmoKey = key;
+  clear(gizmo); gizmoPick.length = 0;
+  if (!info || state.walk || state.mode === 'select' || state.tool) return;
+  const k = 1 / state.ppm;   // metres per pixel
+  gizmo.position.copy(P(info.c[0], info.c[1], 0.09));
+  const flat = (pts, color, opacity = 0.95, data = null) => {   // pts in pixels, relative to the centre
+    const m = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x * k, y * k)))),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide }));
+    m.rotation.x = -Math.PI / 2; m.renderOrder = 20;
+    if (data) { m.userData.gizmo = data; gizmoPick.push(m); }
+    gizmo.add(m);
+    return m;
+  };
+  const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const ring = (r0, r1, n = 64) => {
+    const sh = [];
+    for (let i = 0; i <= n; i++) { const a = (i / n) * 2 * Math.PI; sh.push([r1 * Math.cos(a), r1 * Math.sin(a)]); }
+    for (let i = n; i >= 0; i--) { const a = (i / n) * 2 * Math.PI; sh.push([r0 * Math.cos(a), r0 * Math.sin(a)]); }
+    return sh;
+  };
+  const size = Math.max(...info.poly.map(([x, y]) => Math.hypot(x - info.c[0], y - info.c[1]))) * state.ppm;
+  if (state.mode === 'move') {
+    const L = 70;
+    if (!info.wallPiece) {
+      flat([...rect(14, -2.5, L, 2.5), [L, -9], [L + 18, 0], [L, 9]], 0xff5d6c);                 // X (east)
+      flat([...rect(-2.5, 14, 2.5, L), [9, L], [0, L + 18], [-9, L]].map(([x, y]) => [x, y]), 0x4fe08a);   // Y (north)
+      flat(rect(10, -12, L + 20, 12), 0xffffff, 0.001, { axis: 'x' });
+      flat(rect(-12, 10, 12, L + 20), 0xffffff, 0.001, { axis: 'y' });
+    }
+    flat(rect(-8, -8, 8, 8), 0x38d0ff, 0.9, { axis: null });
+  } else if (state.mode === 'rotate' && !info.wallPiece) {
+    const r = Math.max(46, size + 16);
+    flat(ring(r - 1.5, r + 1.5), 0xffb547);
+    flat(ring(r - 12, r + 12), 0xffffff, 0.001, { op: 'rotate' });
+    const a = info.rot;
+    flat(ring(0, 7, 20).map(([x, y]) => [x + r * Math.cos(a), y + r * Math.sin(a)]), 0xffb547, 1, { op: 'rotate' });
+  } else if (state.mode === 'scale') {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [x, y] of info.poly) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    const px = (v, c) => (v - c) * state.ppm;
+    const X0 = px(x0, info.c[0]) - 6, X1 = px(x1, info.c[0]) + 6, Y0 = px(y0, info.c[1]) - 6, Y1 = px(y1, info.c[1]) + 6;
+    for (const [ax, ay, bx, by] of [[X0, Y0, X1, Y0], [X1, Y0, X1, Y1], [X1, Y1, X0, Y1], [X0, Y1, X0, Y0]]) {
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / 10));
+      for (let i = 0; i < n; i += 2) {   // dashed box
+        const t0 = i / n, t1 = Math.min(1, (i + 1) / n), sx = ax + (bx - ax) * t0, sy = ay + (by - ay) * t0, ex = ax + (bx - ax) * t1, ey = ay + (by - ay) * t1;
+        flat(Math.abs(ex - sx) > Math.abs(ey - sy) ? rect(sx, sy - 0.75, ex, sy + 0.75) : rect(sx - 0.75, sy, sx + 0.75, ey), 0x38d0ff, 0.7);
+      }
+    }
+    for (const [x, y] of [[X0, Y0], [X1, Y0], [X1, Y1], [X0, Y1]]) {
+      flat(rect(x - 6, y - 6, x + 6, y + 6), 0x38d0ff, 1, { op: 'scale' });
+      flat(rect(x - 14, y - 14, x + 14, y + 14), 0xffffff, 0.001, { op: 'scale' });
+    }
+  }
+}
+
 let downAt = null;
 renderer.domElement.addEventListener('pointerdown', (e) => {
   downAt = [e.clientX, e.clientY];
   if (e.button !== 0 || state.tool || state.picking || state.walk || !state.layout) return;
   ray(e);
-  const hit = raycaster.intersectObjects(pickables.filter((m) => m.visible && groups.exhibits.visible))[0];
-  if (!hit) return;
-  const id = hit.object.userData.piece.id, p = placedById(id), g = groundAt(e);
-  select(id);
-  if (!g) return;
-  state.drag = { id, off: [p.x - g[0], p.y - g[1]], piece: null, issues: [] };
+  const gh = state.mode !== 'select' ? raycaster.intersectObjects(gizmoPick)[0] : null;
+  let axis = null;
+  if (gh) axis = gh.object.userData.gizmo.axis ?? null;
+  else {
+    const hit = raycaster.intersectObjects([...(groups.exhibits.visible ? pickables : []), ...(groups.walls.visible ? wallPickables : [])])[0];
+    if (!hit) return;
+    if (hit.object.userData.wall) selectWall(hit.object.userData.wall); else select(hit.object.userData.piece.id);
+  }
+  if (state.mode === 'select') return;   // select only: dragging still turns and pans the view
+  const info = selectionInfo(), g = groundAt(e);
+  if (!info || !g) return;
+  if (state.mode === 'rotate' && info.wallPiece) { flash('Wall pieces face into their gallery; move them along a wall instead.'); return; }
+  state.drag = { type: info.type, id: info.id, op: state.mode, axis, g0: g, c: info.c, base: structuredClone(info.obj),
+    off: [info.c[0] - g[0], info.c[1] - g[1]], piece: null, wall: null, issues: [] };
   controls.enabled = false;
   renderer.domElement.setPointerCapture(e.pointerId);
 });
+
+/** D37: the selection as it would be with the drag so far (plan point g). */
+function dragged(d, g) {
+  const snap = state.snapOn;
+  const angle = () => {
+    let a = Math.atan2(g[1] - d.c[1], g[0] - d.c[0]) - Math.atan2(d.g0[1] - d.c[1], d.g0[0] - d.c[0]);
+    const step = (snap ? 15 : 1) * (Math.PI / 180);
+    return Math.round(a / step) * step;
+  };
+  const factor = () => {
+    const f = Math.hypot(g[0] - d.c[0], g[1] - d.c[1]) / Math.max(0.2, Math.hypot(d.g0[0] - d.c[0], d.g0[1] - d.c[1]));
+    return Math.min(5, Math.max(0.2, snap ? Math.round(f * 20) / 20 : Math.round(f * 100) / 100));
+  };
+  const moved = () => {
+    let q = [g[0] + d.off[0], g[1] + d.off[1]];
+    if (d.axis === 'x') q[1] = d.c[1];
+    if (d.axis === 'y') q[0] = d.c[0];
+    if (snap && state.grid > 0) {
+      const sq = snapToGrid(q, state.grid);
+      q = [d.axis === 'y' ? q[0] : sq[0], d.axis === 'x' ? q[1] : sq[1]];
+    }
+    return q;
+  };
+  if (d.type === 'piece') {
+    if (d.op === 'move') return movePiece(state.layout, state.placement, d.id, moved());
+    const piece = d.op === 'rotate' ? { ...d.base, rot: d.base.rot + angle() } : scalePiece(d.base, factor());
+    return { piece, issues: pieceIssues(state.layout, state.placement, piece), note: d.op === 'rotate' ? `${norm360(piece.rot)}°` : `× ${factor().toFixed(2)} · ${piece.w.toFixed(2)} × ${piece.d.toFixed(2)} × ${piece.h.toFixed(2)} m` };
+  }
+  let w;
+  if (d.op === 'move') { const q = moved(); w = transformWall(d.base, { dx: q[0] - d.c[0], dy: q[1] - d.c[1] }); }
+  else if (d.op === 'rotate') w = transformWall(d.base, { rot: angle(), about: d.c });
+  else w = transformWall(d.base, { scale: factor(), about: d.c });
+  return { wall: w, issues: wallIssues(state.layout, state.placement, w), note: d.op === 'rotate' ? `${Math.round(angle() * DEG)}°` : d.op === 'scale' ? `× ${factor().toFixed(2)} · ${polylineLength(w.pts).toFixed(2)} m long` : '' };
+}
+
 renderer.domElement.addEventListener('pointerup', (e) => {
   const d = state.drag;
   if (d) {
     state.drag = null;
     controls.enabled = true;
     showSnap(null);
+    tip.style.display = 'none';
+    const name = d.type === 'wall' ? `Wall ${d.id}` : state.program.pieces[programIndex(d.id)]?.name ?? d.id;
+    const verb = { move: 'moved', rotate: 'turned', scale: 'scaled' }[d.op];
+    const blocking = d.issues.filter((i) => BLOCKING.includes(i));
     if (d.piece) {
-      const blocking = d.issues.filter((i) => BLOCKING.includes(i));
-      if (blocking.length) { refreshPiece(placedById(d.id)); tint(d.id, 'selected'); flash(`<span class="no">Moved back:</span> the piece ${esc(issueText(blocking))}.`); }
-      else commitPiece(d.piece, `${state.program.pieces[programIndex(d.id)]?.name ?? d.id} moved`);
+      if (blocking.length) { refreshPiece(placedById(d.id)); flash(`<span class="no">Put back:</span> the piece ${esc(issueText(blocking))}.`); }
+      else if (d.op === 'scale') commitScaledPiece(d.piece, `${name} ${verb}`);
+      else commitPiece(d.piece, `${name} ${verb}`);
       tint(d.id, 'selected');
+    } else if (d.wall) {
+      if (blocking.length) { refreshWall(wallById(d.id)); flash(`<span class="no">Put back:</span> the wall ${esc(blocking.map((i) => WALL_ISSUE[i]).join('; '))}.`); }
+      else commitWall(d.wall, `${name} ${verb}`);
+      tintWall(d.id, 'selected');
     }
+    updateGizmo();
     return;
   }
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
@@ -1273,6 +1615,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     if (!g) return;
     const q = snapPoint(g).p, pts = state.draft.pts, last = pts.at(-1);
     if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 1e-6) pts.push(q);
+    if (state.draft.type === 'arc' && pts.length === 3) return finishDraft();
     renderMeasures();
     return;
   }
@@ -1304,19 +1647,18 @@ const tip = $('#hover-tip');
 renderer.domElement.addEventListener('pointermove', (e) => {
   const g = groundAt(e);
   out('coords').textContent = g ? `X ${g[0].toFixed(2)}  Y ${g[1].toFixed(2)} m` : '';
-  if (state.drag && g) {   // D32: drag with live validation
-    const d = state.drag;
-    let q = [g[0] + d.off[0], g[1] + d.off[1]];
-    const sp = state.snapOn && state.grid > 0 ? { p: snapToGrid(q, state.grid), kind: 'grid' } : null;
-    if (sp) q = sp.p;
-    const res = movePiece(state.layout, state.placement, d.id, q);
+  if (state.drag && g) {   // D32, D37: drag with live validation
+    const d = state.drag, res = dragged(d, g);
     if (!res) return;
-    d.piece = res.piece; d.issues = res.issues;
-    refreshPiece(res.piece);
-    const bad = res.issues.some((i) => BLOCKING.includes(i));
-    tint(d.id, bad ? 'bad' : res.issues.length ? 'warn' : 'selected');
-    showSnap(sp && !d.piece.wall ? { p: [d.piece.x, d.piece.y], kind: 'grid' } : null);
-    tip.innerHTML = `<b>${d.piece.x.toFixed(2)}, ${d.piece.y.toFixed(2)}</b>${res.issues.length ? ` · <span class="${bad ? 'no' : 'warn'}">${esc(issueText(res.issues))}</span>` : ''}`;
+    d.issues = res.issues;
+    const bad = res.issues.some((i) => BLOCKING.includes(i)), how = bad ? 'bad' : res.issues.length ? 'warn' : 'selected';
+    let at;
+    if (d.type === 'piece') { d.piece = res.piece; refreshPiece(res.piece); tint(d.id, how); at = [res.piece.x, res.piece.y]; }
+    else { d.wall = res.wall; refreshWall(res.wall); tintWall(d.id, how); at = wallCentre(res.wall); }
+    gizmo.position.copy(P(at[0], at[1], 0.09));
+    if (d.op === 'move') showSnap(state.snapOn && state.grid > 0 ? { p: at, kind: 'grid' } : null);
+    const txt = d.type === 'piece' ? issueText(res.issues) : res.issues.map((i) => WALL_ISSUE[i]).join('; ');
+    tip.innerHTML = `<b>${res.note || `${at[0].toFixed(2)}, ${at[1].toFixed(2)}`}</b>${res.issues.length ? ` · <span class="${bad ? 'no' : 'warn'}">${esc(txt)}</span>` : ''}`;
     tip.style.display = 'block'; tip.style.left = `${e.clientX + 14}px`; tip.style.top = `${e.clientY + 14}px`;
     return;
   }
@@ -1329,9 +1671,20 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
   ray(e);
-  const hit = raycaster.intersectObjects(pickables.filter(() => groups.exhibits.visible))[0];
+  if (!state.walk && state.mode !== 'select' && raycaster.intersectObjects(gizmoPick)[0]) {
+    renderer.domElement.style.cursor = state.mode === 'move' ? 'move' : state.mode === 'rotate' ? 'grab' : 'nwse-resize';
+    tip.style.display = 'none';
+    return;
+  }
+  const hit = raycaster.intersectObjects([...(groups.exhibits.visible ? pickables : []), ...(groups.walls.visible ? wallPickables : [])])[0];
   if (!hit) { tip.style.display = 'none'; renderer.domElement.style.cursor = ''; return; }
-  renderer.domElement.style.cursor = state.walk ? '' : 'move';
+  renderer.domElement.style.cursor = state.walk ? '' : state.mode === 'select' ? 'pointer' : 'move';
+  if (hit.object.userData.wall) {
+    const w = wallById(hit.object.userData.wall);
+    tip.innerHTML = `<b>${esc(WALL_KIND_TEXT[w.kind] ?? 'Wall')}</b> · ${polylineLength(w.pts).toFixed(2)} m long, ${w.h.toFixed(1)} m high`;
+    tip.style.display = 'block'; tip.style.left = `${e.clientX + 14}px`; tip.style.top = `${e.clientY + 14}px`;
+    return;
+  }
   const p = hit.object.userData.piece;
   const row = state.result?.rows.find((x) => x.id === p.id);
   tip.innerHTML = `<b>${esc(p.name)}</b> · ${esc(p.kind)}${p.model ? ' (3D model)' : ''} · ${p.w.toFixed(2)} × ${p.d.toFixed(2)} × ${p.h.toFixed(2)} m · priority ${p.priority}${
@@ -1373,6 +1726,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && state.tool) { e.preventDefault(); return finishDraft(); }
   if ((e.key === 'Backspace' || e.key === 'Delete') && state.tool) { e.preventDefault(); state.draft.pts.pop(); return renderMeasures(); }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && state.selWall) { e.preventDefault(); return commitWall(wallById(state.selWall), `Wall ${state.selWall} deleted`, { remove: true }); }
   if (e.key === ' ' && state.walk) { e.preventDefault(); $('[data-act="walk-pause"]').click(); return; }
   if (k === 't') return setView('plan');
   if (k === 'i') return setView('axo');
@@ -1380,8 +1734,14 @@ window.addEventListener('keydown', (e) => {
   if (k === 'z') return zoomExtents();
   if (k === 'd') return setTool('dist');
   if (k === 'a') return setTool('area');
+  if (k === 'l') return setTool('wall');
+  if (k === 'c') return setTool('arc');
+  if (k === 'q') return setMode('select');
+  if (k === 'w') return setMode('move');
+  if (k === 'e') return setMode('rotate');
+  if (k === 'r') return setMode('scale');
+  if (e.key === '[' || e.key === ']') return rotateSelected(e.key === ']' ? 15 : -15);
   if (k === 's') { state.snapOn = !state.snapOn; flash(`Snapping ${state.snapOn ? 'on' : 'off'}.`, 1500); return; }
-  if (k === 'r' && state.selected) return rotateSelected(e.shiftKey ? -15 : 15);
 });
 new ResizeObserver(fitView).observe($('#drawer'));
 
@@ -1406,6 +1766,7 @@ const clock = new THREE.Clock();
   renderer.render(scene, cam);
   labels.render(scene, cam);
   updateOverlay();
+  if (!state.drag) updateGizmo(false);   // follows zoom
 })();
 
 // Read-only handle for tests and the console.
@@ -1416,6 +1777,7 @@ window.designer = {
   export3dm: async () => export3dm(state.layout, state.placement, await loadRhino()),
   walk: () => state.walk, crowd: () => state.walk?.crowd, makeSite, pieceIssues: (p) => pieceIssues(state.layout, state.placement, p),
   galleryAt: (x, y) => galleryAt(state.layout, [x, y]), cam: () => cam,
+  wallIssues: (w) => wallIssues(state.layout, state.placement, w), setMode,
   layerSize: (k) => groups[k].children.length, layerVisible: (k) => groups[k].visible, clipping: () => renderer.clippingPlanes.length,
   /** Screen pixel of plan point (x, y) at height h, e.g. to click it from a test. */
   screenOf(x, y, h = 0) {

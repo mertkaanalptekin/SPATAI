@@ -1,7 +1,7 @@
 // DXF plan export (docs/DESIGNER.md D20): AutoCAD R12 ASCII, metres, AIA / US NCS layer names.
 
 import { galleryLabelPoint, narrativeRoute, siteOutline, wallPieces, wallRect } from './geometry.js';
-import { footprintPolygon } from './shapes.js';
+import { footprintPolygon, wallOutline } from './shapes.js';
 import { summary } from './measure.js';
 import { entryDoor, galleryWalls } from './placement.js';
 
@@ -92,6 +92,7 @@ export function exportDXF(layout, placement, { measures = [] } = {}) {
   d.pair(0, 'SECTION'); d.pair(2, 'ENTITIES');
   for (const l of siteOutline(layout)) d.line('A-FLOR-OTLN', l.axis === 'v' ? [l.at, l.from] : [l.from, l.at], l.axis === 'v' ? [l.at, l.to] : [l.to, l.at]);
   for (const w of wallPieces(layout)) { const [x0, y0, x1, y1] = wallRect(w); d.poly('A-WALL', [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]); }
+  for (const w of layout.freeWalls ?? []) d.poly('A-WALL', wallOutline(w.pts, w.t));   // D36: angled and curved walls
   // Doors: leaves open 90° into the gallery entered, with their swings (two leaves above 1.8 m).
   for (const l of doorSwings(layout)) {
     d.line('A-DOOR', l.hinge, l.leaf);

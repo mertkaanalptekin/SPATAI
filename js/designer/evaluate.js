@@ -8,6 +8,7 @@ import { Crowd } from './crowd.js';
 import { footprintDistance } from './geometry.js';
 import { rng } from './program.js';
 import { edgeKey } from './sites.js';
+import { segmentSegmentDistance } from './shapes.js';
 
 export const SUB = 2;                // simulation cells per layout cell along each axis (0.5 m)
 const DT = 0.1;
@@ -46,7 +47,26 @@ export function simWalls(layout) {
       doorEdges.get(d.id).push([k, b]);
     }
   }
+  blockFreeWalls(nx, ny, blockE, blockN, layout.freeWalls ?? []);
   return new X.Walls(0, 0, nx, ny, blockE, blockN, room, doorEdges);
+}
+
+/** D36: a free wall (straight, angled or curved) closes every cell-to-cell step it crosses. */
+function blockFreeWalls(nx, ny, blockE, blockN, freeWalls) {
+  const c = (i, j) => [(i + 0.5) / SUB, (j + 0.5) / SUB];
+  for (const w of freeWalls) {
+    const lim = (w.t ?? 0.15) / 2 + 0.01;
+    for (let s = 1; s < w.pts.length; s++) {
+      const a = w.pts[s - 1], b = w.pts[s];
+      const i0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) * SUB) - 1), i1 = Math.min(nx - 1, Math.floor(Math.max(a[0], b[0]) * SUB) + 1);
+      const j0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) * SUB) - 1), j1 = Math.min(ny - 1, Math.floor(Math.max(a[1], b[1]) * SUB) + 1);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const k = j * nx + i;
+        if (i < nx - 1 && !blockE[k] && segmentSegmentDistance(c(i, j), c(i + 1, j), a, b) < lim) blockE[k] = 1;
+        if (j < ny - 1 && !blockN[k] && segmentSegmentDistance(c(i, j), c(i, j + 1), a, b) < lim) blockN[k] = 1;
+      }
+    }
+  }
 }
 
 /**
@@ -54,7 +74,7 @@ export function simWalls(layout) {
  * outside its 1 m guard ring (PROXIMITY_RULES.md P6), so walking past never sets off the guard.
  */
 export const KEEP_CLEAR = 1.2;
-function obstacleMask(walls, placed) {
+export function obstacleMask(walls, placed) {
   const out = new Uint8Array(walls.nx * walls.ny);
   for (const p of placed) {
     if (p.wall) continue;
