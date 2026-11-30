@@ -21,7 +21,10 @@ export function export3dm(layout, placement, rhino) {
   for (const s of solids(layout, placement)) {
     const mesh = new rhino.Mesh();
     for (const [x, y, z] of s.vertices) mesh.vertices().add(x, y, z);
-    for (const [a, b, c, d] of s.faces) mesh.faces().addQuadFace(a, b, c, d);
+    for (const f of s.faces) {
+      if (f.length === 4) mesh.faces().addQuadFace(f[0], f[1], f[2], f[3]);
+      else mesh.faces().addTriFace(f[0], f[1], f[2]);
+    }
     mesh.normals().computeNormals();
     mesh.compact();
     const attr = new rhino.ObjectAttributes();

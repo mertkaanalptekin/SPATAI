@@ -1,6 +1,8 @@
 // DXF plan export (docs/DESIGNER.md D20): AutoCAD R12 ASCII, metres, AIA / US NCS layer names.
 
-import { galleryLabelPoint, narrativeRoute, pieceCorners, siteOutline, wallPieces, wallRect } from './geometry.js';
+import { galleryLabelPoint, narrativeRoute, siteOutline, wallPieces, wallRect } from './geometry.js';
+import { footprintPolygon } from './shapes.js';
+import { summary } from './measure.js';
 import { entryDoor, galleryWalls } from './placement.js';
 
 export const LAYERS = [
@@ -44,8 +46,29 @@ class Dxf {
 
 const deg = (a) => (a * 180) / Math.PI;
 
+/**
+ * Door leaves as drawn on plan: { hinge, leaf (the open leaf's end), r, a0, a1 (swing arc, degrees,
+ * anticlockwise) }. Leaves open 90° into the gallery entered; doors wider than 1.8 m have two.
+ */
+export function doorSwings(layout) {
+  const out = [];
+  for (const door of layout.doors) {
+    const gi = door.b, e = entryDoor(layout, gi), into = e?.door === door ? e.inward : null;
+    const n = into ?? (door.axis === 'v' ? [1, 0] : [0, 1]);
+    const t = door.axis === 'v' ? [0, 1] : [1, 0];
+    const leaves = door.width > 1.8 ? [[door.from, 1, door.width / 2], [door.to, -1, door.width / 2]] : [[door.from, 1, door.width]];
+    for (const [s, dir, r] of leaves) {
+      const hinge = door.axis === 'v' ? [door.at, s] : [s, door.at];
+      let a0 = deg(Math.atan2(t[1] * dir, t[0] * dir)), a1 = deg(Math.atan2(n[1], n[0]));
+      if ((((a1 - a0) % 360) + 360) % 360 > 180) [a0, a1] = [a1, a0];
+      out.push({ hinge, leaf: [hinge[0] + n[0] * r, hinge[1] + n[1] * r], r, a0, a1 });
+    }
+  }
+  return out;
+}
+
 /** DXF text of a layout's plan. */
-export function exportDXF(layout, placement) {
+export function exportDXF(layout, placement, { measures = [] } = {}) {
   const { site } = layout;
   const d = new Dxf();
   // HEADER
@@ -70,20 +93,9 @@ export function exportDXF(layout, placement) {
   for (const l of siteOutline(layout)) d.line('A-FLOR-OTLN', l.axis === 'v' ? [l.at, l.from] : [l.from, l.at], l.axis === 'v' ? [l.at, l.to] : [l.to, l.at]);
   for (const w of wallPieces(layout)) { const [x0, y0, x1, y1] = wallRect(w); d.poly('A-WALL', [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]); }
   // Doors: leaves open 90° into the gallery entered, with their swings (two leaves above 1.8 m).
-  for (const door of layout.doors) {
-    const gi = door.b, into = entryDoor(layout, gi)?.door === door ? entryDoor(layout, gi).inward : null;
-    const n = into ?? (door.axis === 'v' ? [1, 0] : [0, 1]);
-    const t = door.axis === 'v' ? [0, 1] : [1, 0];
-    const leaves = door.width > 1.8 ? [[door.from, 1, door.width / 2], [door.to, -1, door.width / 2]] : [[door.from, 1, door.width]];
-    for (const [s, dir, r] of leaves) {
-      const hinge = door.axis === 'v' ? [door.at, s] : [s, door.at];
-      d.line('A-DOOR', hinge, [hinge[0] + n[0] * r, hinge[1] + n[1] * r]);
-      const aClosed = Math.atan2(t[1] * dir, t[0] * dir), aOpen = Math.atan2(n[1], n[0]);
-      let a0 = deg(aClosed), a1 = deg(aOpen);
-      const sweep = ((a1 - a0) % 360 + 360) % 360;
-      if (sweep > 180) [a0, a1] = [a1, a0];
-      d.arc('A-DOOR', hinge, r, a0, a1);
-    }
+  for (const l of doorSwings(layout)) {
+    d.line('A-DOOR', l.hinge, l.leaf);
+    d.arc('A-DOOR', l.hinge, l.r, l.a0, l.a1);
   }
   // Gallery boundaries and names
   for (const g of layout.galleries) {
@@ -97,7 +109,7 @@ export function exportDXF(layout, placement) {
   // Exhibits
   const names = new Map(layout.program.pieces.map((p) => [p.id, p.name]));
   for (const p of placement.placed) {
-    d.poly('A-EQPM-EXHB', pieceCorners(p));
+    d.poly('A-EQPM-EXHB', footprintPolygon(p));   // D31: a model's hull, or the w × d rectangle
     const off = p.wall ? 0.5 : Math.max(p.w, p.d) / 2 + 0.35;
     d.text('A-ANNO-TEXT', [p.x + Math.cos(p.rot) * off, p.y + Math.sin(p.rot) * off], 0.18, `${p.id} ${names.get(p.id)} (P${p.priority})`);
   }
@@ -109,6 +121,24 @@ export function exportDXF(layout, placement) {
       const [x0, y0] = route[i - 1], [x1, y1] = route[i];
       const a = Math.atan2(y1 - y0, x1 - x0), L = 0.6;
       for (const s of [-1, 1]) d.line('A-ANNO-SYMB', [x1, y1], [x1 - L * Math.cos(a + s * 0.4), y1 - L * Math.sin(a + s * 0.4)]);
+    }
+  }
+  // D35: the user's measurements, as dimension lines with their values
+  for (const m of measures) {
+    if (m.pts.length < 2) continue;
+    const s = summary(m);
+    if (m.type === 'area') {
+      d.poly('A-ANNO-DIMS', m.pts);
+      const c = m.pts.reduce((a, p) => [a[0] + p[0] / m.pts.length, a[1] + p[1] / m.pts.length], [0, 0]);
+      d.text('A-ANNO-DIMS', c, 0.3, `${s.area.toFixed(2)} m2 (perimeter ${s.perimeter.toFixed(2)} m)`);
+    } else {
+      for (let i = 1; i < m.pts.length; i++) {
+        const a = m.pts[i - 1], b = m.pts[i];
+        d.line('A-ANNO-DIMS', a, b);
+        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        d.text('A-ANNO-DIMS', [mid[0], mid[1] + 0.25], 0.25, `${s.segments[i - 1].toFixed(2)}`);
+      }
+      if (m.pts.length > 2) d.text('A-ANNO-DIMS', [m.pts.at(-1)[0], m.pts.at(-1)[1] - 0.4], 0.25, `total ${s.total.toFixed(2)} m`);
     }
   }
   // Overall dimensions below and left of the site

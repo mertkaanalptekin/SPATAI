@@ -2,12 +2,22 @@
 
 import { makeSite } from './sites.js';
 import { emerge } from './emerge.js';
+import { evaluate, score } from './evaluate.js';
 
 self.onmessage = (e) => {
   const { site: s, program, opts } = e.data;
   const site = makeSite({ ...s, mask: Uint8Array.from(s.mask), cuts: [] });
   site.cuts = new Set(s.cuts);
   try {
+    if (e.data.type === 'evaluate') {   // D32: score the layout as the user edited it
+      const L = e.data.layout;
+      const layout = { site, program, cells: Int16Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries };
+      const placement = e.data.placement;
+      const evaluation = evaluate(layout, placement, { ...opts, onProgress: (f) => self.postMessage({ type: 'progress', f }) });
+      const result = score(layout, placement, evaluation);
+      self.postMessage({ type: 'evaluated', best: pack({ round: -1, layout, placement, evaluation, result }) });
+      return;
+    }
     const { best, history } = emerge(site, program, {
       ...opts,
       onProgress: (f) => self.postMessage({ type: 'progress', f }),

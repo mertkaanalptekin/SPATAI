@@ -256,3 +256,76 @@ test('D28 movement prepositions are tracked and logged', () => {
   assert.ok(moves.length > 10);
   assert.ok(!moves.some((t) => /\bP\d+\b/.test(t)), 'pieces are named, not numbered');
 });
+
+// --- D30-D35: footprints, piece models, editing, measuring ------------------------------------
+import { convexHull, footprintPolygon, offsetOutline, pieceModel, polygonDistance, toLocal, toPlan } from '../../../js/designer/shapes.js';
+import { movePiece, pieceIssues, snapToWall, withPiece, galleryAt } from '../../../js/designer/edit.js';
+import { summary, snapToGrid, snapToPoints } from '../../../js/designer/measure.js';
+
+test('D30 shapes: hull, local frame, polygon distance, guard outline', () => {
+  const hull = convexHull([[0, 0], [2, 0], [1, 0.5], [2, 1], [0, 1], [1, 1]]);
+  assert.equal(hull.length, 4);
+  const piece = { x: 10, y: 5, rot: 0.7, w: 2, d: 1 };
+  const q = toPlan(piece, [0.4, -0.3]);
+  assert.deepEqual(toLocal(piece, q).map((v) => +v.toFixed(9)), [0.4, -0.3]);
+  const poly = footprintPolygon(piece);
+  assert.equal(polygonDistance([10, 5], poly), 0);
+  // the rectangle footprint and the generic polygon agree
+  for (const p of [[13, 5], [10, 8], [7.5, 3.2]]) assert.ok(Math.abs(polygonDistance(p, poly) - footprintDistance(p, piece)) < 1e-9);
+  const ring = offsetOutline(poly, 1);
+  for (const p of ring) assert.ok(Math.abs(polygonDistance(p, poly) - 1) < 1e-6, 'the guard outline is 1 m from the footprint');
+});
+
+test('D31 piece models: centred, standing, footprint from the hull, used everywhere', () => {
+  // an L-shaped block, 3 × 2 × 2.5 m, in centimetres, Y up
+  const obj = ['v 0 0 0', 'v 300 0 0', 'v 300 0 -100', 'v 100 0 -100', 'v 100 0 -200', 'v 0 0 -200', 'v 0 250 0', 'v 300 250 0',
+    'f 1 2 3 4', 'f 1 4 5 6', 'f 1 2 8 7'].join('\n');
+  const m = pieceModel(parseOBJ(obj), { up: 'y', unit: 'cm', name: 'L block' });
+  assert.deepEqual([m.w, m.d, m.h], [3, 2, 2.5]);
+  assert.equal(m.hull.length, 5, 'the hull of the L');
+  const prog = normalizeProgram({ sections: [{ id: 'A', name: 'A' }], pieces: [{ id: 'X', kind: 'installation', model: m, w: 9 }] });
+  assert.deepEqual([prog.pieces[0].w, prog.pieces[0].d, prog.pieces[0].h], [3, 2, 2.5], 'sizes come from the model');
+  const site = mockSites()[1];
+  const gs = galleriesFor(prog);
+  const L = buildLayout(site, prog, gs, grow(site, gs, { seed: 1, narrative: true }));
+  const P = placePieces(L);
+  const x = P.placed[0];
+  assert.ok(x.hull && x.model);
+  assert.equal(footprintPolygon(x).length, 5);
+  const text = exportOBJ(L, P);
+  assert.ok(text.split('\n').filter((l) => l.startsWith('f ') && l.split(' ').length === 4).length >= 3, 'the model\'s triangles are exported');
+});
+
+test('D32 moving pieces: snapping, issues, gallery reassignment', () => {
+  const site = mockSites()[1];
+  const { L, P } = layoutOn(site);
+  const free = P.placed.find((p) => !p.wall && p.id === 'P11');
+  // a good spot: where it already stands
+  assert.deepEqual(pieceIssues(L, P, free), []);
+  // onto another piece
+  const other = P.placed.find((p) => p.id !== free.id && p.gallery === free.gallery) ?? P.placed.find((p) => p.id !== free.id);
+  assert.ok(movePiece(L, P, free.id, [other.x, other.y]).issues.includes('overlap'));
+  // outside the site
+  assert.deepEqual(movePiece(L, P, free.id, [-5, -5]).issues, ['outside']);
+  // a wall piece follows the nearest wall and faces in
+  const wallPiece = P.placed.find((p) => p.wall);
+  const moved = movePiece(L, P, wallPiece.id, [wallPiece.x + 1.2, wallPiece.y + 0.8]);
+  assert.equal(moved.piece.gallery, galleryAt(L, [moved.piece.x, moved.piece.y]));
+  const snapped = snapToWall(L, wallPiece, [wallPiece.x, wallPiece.y]);
+  assert.ok(Math.abs(snapped.x - wallPiece.x) < 1e-6 && Math.abs(snapped.y - wallPiece.y) < 1e-6, 'a wall piece already on its wall stays');
+  const P2 = withPiece(P, { ...free, x: free.x + 0.2 });
+  assert.equal(P2.placed.find((p) => p.id === free.id).x, free.x + 0.2);
+  assert.equal(P.placed.find((p) => p.id === free.id).x, free.x, 'the original placement is unchanged');
+});
+
+test('D35 measurements: chains, areas, snapping', () => {
+  assert.deepEqual(summary({ type: 'dist', pts: [[0, 0], [3, 4], [3, 10]] }), { segments: [5, 6], total: 11 });
+  const a = summary({ type: 'area', pts: [[0, 0], [4, 0], [4, 3], [0, 3]] });
+  assert.equal(a.area, 12); assert.equal(a.perimeter, 14);
+  assert.deepEqual(snapToGrid([1.26, 3.74], 0.5), [1.5, 3.5]);
+  assert.deepEqual(snapToPoints([1.1, 1], [[1, 1], [5, 5]], 0.3), [1, 1]);
+  assert.equal(snapToPoints([2, 2], [[1, 1]], 0.3), null);
+  const { L, P } = layoutOn(mockSites()[0]);
+  const text = exportDXF(L, P, { measures: [{ type: 'dist', pts: [[1, 1], [5, 1]] }, { type: 'area', pts: [[1, 1], [3, 1], [3, 3]] }] });
+  assert.match(text, /\n1\n4\.00\n/); assert.match(text, /2\.00 m2/);
+});

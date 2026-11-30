@@ -10,12 +10,17 @@ import { boundaryCells, makeSite, mockSites } from './sites.js';
 import { parse3dm, parseOBJ, siteFromModel } from './importers.js';
 import { buildLayout, galleriesFor, grow } from './layout.js';
 import { placePieces } from './placement.js';
-import { solids, galleryLabelPoint, narrativeRoute } from './geometry.js';
+import { solids, pieceSolid, galleryLabelPoint, narrativeRoute, siteOutline, wallPieces, wallRect } from './geometry.js';
 import { exportOBJ } from './export-obj.js';
-import { exportDXF, LAYERS } from './export-dxf.js';
+import { exportDXF, LAYERS, doorSwings } from './export-dxf.js';
 import { export3dm } from './export-3dm.js';
 import { layoutAndPlace } from './emerge.js';
 import { LiveView, LOG_CATEGORY } from './live.js';
+import { SCREEN_RADIUS } from './crowd.js';
+import { PERSONAL_SPACE_M } from '../proximity.js';
+import { footprintPolygon, offsetOutline, pieceModel, polygonArea } from './shapes.js';
+import { ISSUE_TEXT, galleryAt, movePiece, pieceIssues, withPiece } from './edit.js';
+import { label as measureLabel, snapToGrid, snapToPoints, summary as measureSummary } from './measure.js';
 
 const RHINO_URL = 'https://cdn.jsdelivr.net/npm/rhino3dm@8.17.0/rhino3dm.module.min.js';
 const SECTION_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];   // dataviz categorical, dark steps, fixed order
@@ -36,7 +41,13 @@ const state = {
   program: null,                   // normalised (D6)
   layout: null, placement: null, result: null, evaluation: null, history: null,
   heat: 'none', picking: null, walk: null, busy: false,
+  // D32-D35: views, layers, snapping, selection, measurements, undo
+  view: 'persp', orthoH: 20, ppm: 20,
+  layers: null, snapOn: true, snapEnds: true, grid: 0.5,
+  selected: null, drag: null, tool: null, draft: null, hover: null, measures: [],
+  undo: [], redo: [], modelFor: null,
 };
+const BLOCKING = ['outside', 'overlap'];   // D32: a move with these issues is not allowed; 'passage' only warns
 state.site = state.sites[0];
 
 // ---------------------------------------------------------------------------------------------
@@ -55,21 +66,57 @@ viewport.append(labels.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0d1117);
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 2000);
-const controls = new OrbitControls(camera, renderer.domElement);
+// D33: a perspective camera and an orthographic one (plan and axonometric views)
+const perspCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 2000);
+const orthoCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 4000);
+let cam = perspCam;
+const controls = new OrbitControls(perspCam, renderer.domElement);
 controls.enableDamping = true;
+controls.screenSpacePanning = true;
 controls.maxPolarAngle = Math.PI * 0.49;
 scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x1a1f27, 0.9));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(-30, 60, 40);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
 
 const P = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
-const siteGroup = new THREE.Group(), layoutGroup = new THREE.Group();
-scene.add(siteGroup, layoutGroup);
+const siteGroup = new THREE.Group();
+scene.add(siteGroup);
 const pickables = [];
+
+// D33: layers, as in a CAD program. Each has its own group; CSS2D labels are hidden by class.
+const LAYER_DEFS = [
+  ['floors', 'Gallery floors'], ['walls', 'Walls'], ['doors', 'Doors and swings'], ['exhibits', 'Exhibits'],
+  ['labels', 'Gallery labels'], ['route', 'Narrative route'], ['guard', 'Guard rings (1 m)'], ['screens', 'Screen ranges (2.5 m)'],
+  ['dims', 'Measurements'], ['grid', 'Grid (1 m)'], ['model', 'Imported building model'], ['agents', 'Agents'],
+  ['section', 'Section cut at 1.2 m'],
+];
+state.layers = Object.fromEntries(LAYER_DEFS.map(([k]) => [k, k !== 'section']));
+const groups = Object.fromEntries(LAYER_DEFS.filter(([k]) => !['agents', 'section'].includes(k)).map(([k]) => [k, new THREE.Group()]));
+for (const g of Object.values(groups)) scene.add(g);
+const LAYOUT_GROUPS = ['floors', 'walls', 'doors', 'exhibits', 'labels', 'route', 'guard', 'screens'];
+const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1.2);   // keeps what is below 1.2 m
+
+function applyLayers() {
+  for (const [k, g] of Object.entries(groups)) g.visible = state.layers[k];
+  for (const [k] of LAYER_DEFS) labels.domElement.classList.toggle(`off-${k}`, !state.layers[k]);
+  if (state.walk) state.walk.group.visible = state.layers.agents;
+  renderer.clippingPlanes = state.layers.section ? [cutPlane] : [];
+  wallMat.side = state.layers.section ? THREE.DoubleSide : THREE.FrontSide;   // cut walls show their inside
+  wallMat.needsUpdate = true;
+  document.querySelectorAll('[data-layer]').forEach((b) => {
+    const on = state.layers[b.dataset.layer];
+    b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on));
+  });
+}
+function renderLayersMenu() {
+  out('layers-menu').innerHTML = LAYER_DEFS.map(([k, name], i) => `${k === 'section' ? '<hr>' : ''}<button role="menuitemcheckbox" data-layer="${k}" aria-checked="true">${esc(name)}</button>`).join('');
+  applyLayers();
+}
 
 function clear(group) {
   for (const o of [...group.children]) {
@@ -136,15 +183,16 @@ function renderSite() {
     for (let x = x0; x <= x1; x++) grid.push(x, 0.003, -y0, x, 0.003, -y1);
     for (let y = y0; y <= y1; y++) grid.push(x0, 0.003, -y, x1, 0.003, -y);
   }
+  clear(groups.grid); clear(groups.model);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(grid, 3));
-  siteGroup.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x232a35 })));
+  groups.grid.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x232a35 })));
   if (s.mesh) {
     const pos = [];
     for (const [a, b, c] of s.mesh.triangles) for (const i of [a, b, c]) { const [x, y, z] = s.mesh.positions[i]; pos.push(x, z, -y); }
     const mg = new THREE.BufferGeometry();
     mg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    siteGroup.add(new THREE.Mesh(mg, new THREE.MeshBasicMaterial({ color: 0x8592a3, wireframe: true, transparent: true, opacity: 0.12 })));
+    groups.model.add(new THREE.Mesh(mg, new THREE.MeshBasicMaterial({ color: 0x8592a3, wireframe: true, transparent: true, opacity: 0.12 })));
   }
   for (const [cell, text] of [[s.entrance, 'IN'], [s.exit, 'OUT']]) {
     const [x, y] = [(cell % s.nx) + 0.5, Math.floor(cell / s.nx) + 0.5];
@@ -157,20 +205,37 @@ function renderSite() {
   out('site-facts').innerHTML = `<b>${esc(s.name)}</b> · ${area} m² of floor · ${s.nx} × ${s.ny} m · clear height <b>${s.height.toFixed(1)} m</b>${
     s.cuts.size ? ` · ${s.cuts.size} m of fixed wall (cut)` : ''} · source: ${esc(s.source)}`;
   renderSiteCards();
-  frame();
+  zoomExtents();
 }
 
-function frame() {
-  const s = state.site, cx = s.nx / 2, cy = s.ny / 2;
-  // Step back further when the drawer leaves only part of the screen for the view.
+/** The width of the view the drawer leaves free (wide screens only). */
+function freeWidth() {
   const drawer = $('#drawer'), w = window.innerWidth;
-  const free = w > 900 && !drawer.classList.contains('collapsed') ? w - drawer.offsetWidth - 20 : w;
-  const R = Math.max(s.nx, s.ny) * Math.min(1.8, Math.max(1, (w / Math.max(320, free)) * 0.85));
+  return w > 900 && !drawer.classList.contains('collapsed') ? w - drawer.offsetWidth - 20 : w;
+}
+
+/** D33: zoom extents — the whole site in view, from the current view's direction. */
+function zoomExtents() {
+  const s = state.site, cx = s.nx / 2, cy = s.ny / 2;
+  const w = window.innerWidth, h = window.innerHeight, free = freeWidth();
   controls.target.copy(P(cx, cy, 0));
-  camera.position.copy(P(cx - R * 0.1, cy - R * 0.95, R * 0.85));
+  if (state.view === 'persp') {
+    // Step back further when the drawer leaves only part of the screen for the view.
+    const R = Math.max(s.nx, s.ny) * Math.min(1.8, Math.max(1, (w / Math.max(320, free)) * 0.85));
+    perspCam.position.copy(P(cx - R * 0.1, cy - R * 0.95, R * 0.85));
+  } else {
+    const dist = Math.max(s.nx, s.ny) * 2 + 30;
+    const dir = state.view === 'plan' ? new THREE.Vector3(0, 1, 1e-4) : new THREE.Vector3(-1, 1.15, 1);
+    orthoCam.position.copy(controls.target).addScaledVector(dir.normalize(), dist);
+    orthoCam.zoom = 1;
+    const ext = state.view === 'plan' ? [s.nx / 2, s.ny / 2] : [Math.hypot(s.nx, s.ny) / 2, Math.hypot(s.nx, s.ny) * 0.36];
+    state.orthoH = Math.max(ext[1], ext[0] / (Math.max(320, free) / h)) * 1.15 + 1;
+  }
+  fitView();
+  controls.update();
   sun.position.copy(P(cx - 30, cy - 40, 60));
   sun.target.position.copy(P(cx, cy, 0));
-  const half = R * 0.8;
+  const half = Math.max(s.nx, s.ny) * 0.9;
   Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, far: 300 });
   sun.shadow.camera.updateProjectionMatrix();
 }
@@ -187,62 +252,130 @@ function renderSiteCards() {
   }).join('');
 }
 
-// D9-D17: the layout — gallery floors, walls, doors, pieces, labels, route
-const pieceMeshes = new Map();
+// D9-D17: the layout — gallery floors, walls, doors, pieces, labels, route — on their layers (D33)
+const pieceMeshes = new Map();     // id → piece mesh
+const pieceObjs = new Map();       // id → { mesh, label, ring, range }
+const screenRings = new Map();     // id → its 2.5 m range (D34)
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x9aa5b4, roughness: 0.8, transparent: true, opacity: 0.9 });
+const loopLine = (pts, h, material) => {
+  const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts.map(([x, y]) => P(x, y, h))), material);
+  if (material.isLineDashedMaterial) l.computeLineDistances();
+  return l;
+};
+const circlePts = ([cx, cy], r, n = 48) => Array.from({ length: n }, (_, i) => [cx + r * Math.cos((i / n) * 2 * Math.PI), cy + r * Math.sin((i / n) * 2 * Math.PI)]);
+
+function solidGeometry(sol) {
+  const geo = new THREE.BufferGeometry(), pos = [];
+  for (const f of sol.faces) {
+    const [a, b, c, d] = f.map((i) => sol.vertices[i]);
+    for (const v of (d ? [a, b, c, a, c, d] : [a, b, c])) pos.push(v[0], v[2], -v[1]);
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function renderLayout() {
-  clear(layoutGroup);
+  for (const k of LAYOUT_GROUPS) clear(groups[k]);
   pickables.length = 0;
-  pieceMeshes.clear();
+  pieceMeshes.clear(); pieceObjs.clear(); screenRings.clear();
+  snapCache = null;
   const L = state.layout;
-  if (!L) { updateHeat(); renderStatus(); return; }
+  if (!L) { updateHeat(); renderStatus(); renderProps(); return; }
   const sectionIdx = new Map(state.program.sections.map((s, i) => [s.id, i]));
   for (const g of L.galleries) {
     const ci = sectionIdx.get(g.section);
     const color = ci < SECTION_COLORS.length ? SECTION_COLORS[ci] : OTHER_COLOR;
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: g.dedicated ? 0.3 : 0.17, depthWrite: false });
-    for (const r of maskRects(L.site.nx, L.site.ny, (k) => L.cells[k] === g.index)) layoutGroup.add(rectMesh(r, 0.01, mat));
+    for (const r of maskRects(L.site.nx, L.site.ny, (k) => L.cells[k] === g.index)) groups.floors.add(rectMesh(r, 0.01, mat));
     const [x, y] = galleryLabelPoint(L, g.index);
-    layoutGroup.add(label(`gal${g.dedicated ? ' ded' : ''}`, `${esc(g.id)} ${esc(g.name)}<small>${esc(g.sectionName)} · ${g.area} m²</small>`, P(x, y, 0.2)));
+    groups.labels.add(label(`gal ly-labels${g.dedicated ? ' ded' : ''}`, `${esc(g.id)} ${esc(g.name)}<small>${esc(g.sectionName)} · ${g.area} m²</small>`, P(x, y, 0.2)));
   }
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x9aa5b4, roughness: 0.8, transparent: true, opacity: 0.9 });
-  const names = new Map(state.program.pieces.map((p) => [p.id, p]));
-  for (const s of solids(L, state.placement)) {
-    if (s.layer === 'A-FLOR') continue;
-    const geo = new THREE.BufferGeometry();
-    const pos = [];
-    for (const f of s.faces) {
-      const [a, b, c, d] = f.map((i) => s.vertices[i]);
-      for (const v of [a, b, c, a, c, d]) pos.push(v[0], v[2], -v[1]);
-    }
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.computeVertexNormals();
-    if (s.layer === 'A-WALL') {
-      const m = new THREE.Mesh(geo, wallMat);
-      m.castShadow = true; m.receiveShadow = true;
-      layoutGroup.add(m);
-    } else {
-      const id = s.name.split(' ')[0];
-      const p = state.placement.placed.find((x) => x.id === id);
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PRIO_COLORS[p.priority], roughness: 0.5,
-        emissive: p.priority >= 5 ? 0x24364d : 0x000000 }));
-      m.castShadow = true;
-      m.userData.piece = { ...p, name: names.get(id)?.name ?? id };
-      pickables.push(m);
-      pieceMeshes.set(id, m);
-      layoutGroup.add(m);
-      if (p.priority >= 4) layoutGroup.add(label('piece', `${esc(m.userData.piece.name)}`, P(p.x, p.y, p.h + 0.5)));
+  for (const sol of solids(L, { placed: [] })) {
+    if (sol.layer !== 'A-WALL') continue;
+    const m = new THREE.Mesh(solidGeometry(sol), wallMat);
+    m.castShadow = true; m.receiveShadow = true;
+    groups.walls.add(m);
+  }
+  // Doors: leaves and swings on plan, as in the DXF (A-DOOR)
+  const swing = [];
+  const seg = (p, q, h = 0.03) => { const A = P(p[0], p[1], h), B = P(q[0], q[1], h); swing.push(A.x, A.y, A.z, B.x, B.y, B.z); };
+  for (const d of doorSwings(L)) {
+    seg(d.hinge, d.leaf);
+    let a1 = d.a1;
+    while (a1 < d.a0) a1 += 360;
+    const n = 12;
+    for (let i = 0; i < n; i++) {
+      const t0 = ((d.a0 + ((a1 - d.a0) * i) / n) * Math.PI) / 180, t1 = ((d.a0 + ((a1 - d.a0) * (i + 1)) / n) * Math.PI) / 180;
+      seg([d.hinge[0] + d.r * Math.cos(t0), d.hinge[1] + d.r * Math.sin(t0)], [d.hinge[0] + d.r * Math.cos(t1), d.hinge[1] + d.r * Math.sin(t1)]);
     }
   }
+  const dg = new THREE.BufferGeometry();
+  dg.setAttribute('position', new THREE.Float32BufferAttribute(swing, 3));
+  groups.doors.add(new THREE.LineSegments(dg, new THREE.LineBasicMaterial({ color: 0x7fe0a0, transparent: true, opacity: 0.8 })));
+  for (const p of state.placement.placed) addPieceObjs(p);
   // Narrative route
   const route = narrativeRoute(L);
   if (route.length > 1) {
     const geo = new THREE.BufferGeometry().setFromPoints(route.map(([x, y]) => P(x, y, 0.08)));
     const line = new THREE.Line(geo, new THREE.LineDashedMaterial({ color: 0xffb547, dashSize: 0.6, gapSize: 0.35 }));
     line.computeLineDistances();
-    layoutGroup.add(line);
+    groups.route.add(line);
   }
   updateHeat();
   renderStatus();
+  renderProps();
+}
+
+/** A piece's mesh, label, guard ring (1 m outside its footprint) and, for screens, its 2.5 m range. */
+function addPieceObjs(p) {
+  const name = state.program.pieces.find((x) => x.id === p.id)?.name ?? p.id;
+  const m = new THREE.Mesh(solidGeometry(pieceSolid(p)), new THREE.MeshStandardMaterial({ color: PRIO_COLORS[p.priority], roughness: 0.5,
+    emissive: p.priority >= 5 ? 0x24364d : 0x000000, side: p.model ? THREE.DoubleSide : THREE.FrontSide }));
+  m.material.userData.own = m.material.emissive.getHex();
+  m.castShadow = true;
+  m.userData.piece = { ...p, name };
+  pickables.push(m);
+  pieceMeshes.set(p.id, m);
+  groups.exhibits.add(m);
+  const o = { mesh: m, label: null, ring: null, range: null };
+  if (p.priority >= 4) { o.label = label('piece ly-exhibits', esc(name), P(p.x, p.y, p.h + 0.5)); groups.exhibits.add(o.label); }
+  if (!p.wall) {
+    o.ring = loopLine(offsetOutline(footprintPolygon(p), 1), 0.02, new THREE.LineBasicMaterial({ color: 0xff5d6c, transparent: true, opacity: 0.4 }));
+    groups.guard.add(o.ring);
+  }
+  if (p.kind === 'screen') {
+    o.range = loopLine(circlePts([p.x, p.y], SCREEN_RADIUS), 0.02, new THREE.LineDashedMaterial({ color: 0x7fb6ff, dashSize: 0.25, gapSize: 0.18, transparent: true, opacity: 0.35 }));
+    groups.screens.add(o.range);
+    screenRings.set(p.id, o.range);
+  }
+  pieceObjs.set(p.id, o);
+  if (p.id === state.selected) tint(p.id, 'selected');
+}
+
+/** Replace one piece's objects (while it is dragged or edited). */
+function refreshPiece(p) {
+  const o = pieceObjs.get(p.id);
+  if (o) {
+    for (const obj of [o.mesh, o.label, o.ring, o.range]) {
+      if (!obj) continue;
+      obj.parent?.remove(obj);
+      if (obj.isCSS2DObject) obj.element.remove();
+      obj.geometry?.dispose?.(); obj.material?.dispose?.();
+    }
+    pickables.splice(pickables.indexOf(o.mesh), 1);
+  }
+  addPieceObjs(p);
+}
+
+/** Highlight a piece: selected (blue), not allowed (red), blocks a passage (amber), or none. */
+function tint(id, how) {
+  const m = pieceMeshes.get(id);
+  if (!m) return;
+  const c = { selected: 0x1f6f9a, bad: 0x8a1c28, warn: 0x8a5a10 }[how] ?? m.material.userData.own;
+  m.material.emissive.setHex(c);
+  const ring = pieceObjs.get(id)?.ring;
+  if (ring) ring.material.opacity = how ? 0.9 : 0.4;
 }
 
 // D17: heatmaps of where visitors looked and walked
@@ -288,15 +421,18 @@ function renderProgram() {
     <button data-sec-up="${i}" title="Earlier" aria-label="Move earlier">↑</button><button data-sec-down="${i}" title="Later" aria-label="Move later">↓</button><button data-sec-del="${i}" title="Remove" aria-label="Remove section">×</button></li>`).join('');
   const secOpts = (cur) => pn.sections.map((s) => `<option value="${esc(s.id)}"${s.id === cur ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
   const kindOpts = (cur) => Object.keys(KINDS).map((k) => `<option${k === cur ? ' selected' : ''}>${k}</option>`).join('');
-  out('pieces').innerHTML = `<thead><tr><th>Name</th><th>Kind</th><th>W</th><th>D</th><th>H</th><th>Prio</th><th>Section</th><th></th></tr></thead><tbody>${
+  out('pieces').innerHTML = `<thead><tr><th>Name</th><th>Kind</th><th>W</th><th>D</th><th>H</th><th>Prio</th><th>Section</th><th title="3D model (D31)">3D</th><th></th></tr></thead><tbody>${
     (pi.pieces ?? []).map((p, i) => {
       const n = pn.pieces[i];
-      const num = (key) => `<input class="num" type="number" step="0.05" min="0.01" data-pc="${i}" data-key="${key}" value="${p[key] ?? ''}" placeholder="${n[key]}" aria-label="${key} of ${esc(n.name)}"${n.filled.includes(key) ? ` title="filled in: ${n[key]} m"` : ''}>`;
+      const num = (key) => `<input class="num" type="number" step="0.05" min="0.01" data-pc="${i}" data-key="${key}" value="${p.model ? n[key] : p[key] ?? ''}" placeholder="${n[key]}" aria-label="${key} of ${esc(n.name)}"${
+        p.model ? ' disabled title="from the 3D model"' : n.filled.includes(key) ? ` title="filled in: ${n[key]} m"` : ''}>`;
       return `<tr><td><input class="name" data-pc="${i}" data-key="name" value="${esc(p.name ?? '')}" placeholder="${esc(n.id)}" aria-label="Name"></td>
         <td><select data-pc="${i}" data-key="kind" aria-label="Kind">${kindOpts(n.kind)}</select></td>
         <td>${num('w')}</td><td>${num('d')}</td><td>${num('h')}</td>
         <td><select data-pc="${i}" data-key="priority" aria-label="Priority" class="p${n.priority}">${[1, 2, 3, 4, 5].map((v) => `<option${v === n.priority ? ' selected' : ''}>${v}</option>`).join('')}</select></td>
         <td><select data-pc="${i}" data-key="section" aria-label="Section">${secOpts(n.section)}</select></td>
+        <td>${p.model ? `<span class="mdl" title="${esc(p.model.name)}: ${p.model.w} × ${p.model.d} × ${p.model.h} m, footprint from its hull">◆ ${esc(p.model.name)}<button data-pc-model-del="${i}" title="Remove the model" aria-label="Remove the model of ${esc(n.name)}">×</button></span>`
+          : KINDS[n.kind].wall ? '' : `<button class="up" data-pc-model="${i}" title="Import a 3D model (.obj, .3dm) of this piece" aria-label="Import a 3D model of ${esc(n.name)}">⬆</button>`}</td>
         <td><button class="x" data-pc-del="${i}" title="Remove" aria-label="Remove piece">×</button></td></tr>`;
     }).join('')}</tbody>`;
 }
@@ -322,6 +458,7 @@ function quickLayout() {
   state.layout = lp.layout;
   state.placement = lp.placement;
   state.result = null; state.evaluation = null; state.history = null;
+  newLayout();
   out('emerge-msg').innerHTML = `<span class="ok">Laid out ${state.layout.galleries.length} galleries without evaluation.</span>${warnings()}`;
   out('score').innerHTML = '';
   out('pieces-result').innerHTML = ''; renderGalleries();
@@ -364,6 +501,7 @@ function emergeLayout() {
       const b = m.best;
       state.layout = { site: s, program: state.program, cells: Int16Array.from(b.cells), doors: b.doors, missing: b.missing, galleries: b.galleries };
       state.placement = b.placement;
+      newLayout();
       state.result = b.result;
       state.evaluation = b.evaluation;
       state.history = m.history;
@@ -374,6 +512,48 @@ function emergeLayout() {
   };
   worker.postMessage({ site: { name: s.name, nx: s.nx, ny: s.ny, mask: Array.from(s.mask), height: s.height, entrance: s.entrance, exit: s.exit, cuts: [...s.cuts], source: s.source },
     program: state.program, opts: { rounds, visitors, seed } });
+}
+
+/** A new layout: the selection and the undo history belong to the old one. Measurements stay. */
+function newLayout() {
+  state.selected = null; state.drag = null;
+  state.undo = []; state.redo = [];
+  updateUndoButtons();
+}
+
+/** D32: score the layout as it stands, with the user's moves, in the worker. */
+function evaluateLayout() {
+  if (state.busy || !state.layout) return;
+  const ids = new Set(state.program.pieces.map((p) => p.id));
+  if (state.placement.placed.some((p) => !ids.has(p.id))) {
+    out('emerge-msg').innerHTML = '<span class="warn">The program changed since this layout was made: lay it out or emerge again first.</span>';
+    return;
+  }
+  stopWalk();
+  state.busy = true;
+  const bar = out('progress');
+  bar.hidden = false; bar.firstElementChild.style.width = '0%';
+  out('emerge-msg').textContent = 'Walking visitors through the layout as it is now…';
+  const s = state.site, L = state.layout;
+  worker?.terminate();
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  const visitors = Math.max(2, Math.min(20, Number(input('visitors').value) || 6));
+  const seed = Number(input('seed').value) || 1;
+  const t0 = performance.now();
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'progress') bar.firstElementChild.style.width = `${Math.round(m.f * 100)}%`;
+    else if (m.type === 'error') { state.busy = false; bar.hidden = true; out('emerge-msg').innerHTML = `<span class="no">Failed: ${esc(m.message)}</span>`; }
+    else if (m.type === 'evaluated') {
+      state.busy = false; bar.hidden = true;
+      state.result = m.best.result; state.evaluation = m.best.evaluation; state.history = null;
+      out('emerge-msg').innerHTML = `<span class="ok">Evaluated this layout in ${((performance.now() - t0) / 1000).toFixed(1)} s with ${visitors} visitors.</span>${warnings()}`;
+      updateHeat(); renderResults(); renderStatus();
+    }
+  };
+  worker.postMessage({ type: 'evaluate', site: { name: s.name, nx: s.nx, ny: s.ny, mask: Array.from(s.mask), height: s.height, entrance: s.entrance, exit: s.exit, cuts: [...s.cuts], source: s.source },
+    program: state.program, layout: { cells: Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries },
+    placement: state.placement, opts: { visitors, seed } });
 }
 
 function renderResults() {
@@ -418,10 +598,13 @@ function renderStatus() {
 function startWalk() {
   if (!state.layout) return;
   stopWalk();
-  state.walk = new LiveView({ scene, layout: state.layout, placement: state.placement, pieceMeshes,
+  deselect(); cancelDrag();
+  state.walk = new LiveView({ scene, layout: state.layout, placement: state.placement, pieceMeshes, screenRings,
     visitors: Math.max(1, Math.min(60, Number(input('walk-n').value) || 10)), windowsEl: $('#windows') });
   state.walk.conesForAll = input('cones-all').checked;
   state.walk.linesForAll = input('lines-all').checked;
+  state.walk.spaceForAll = input('space-all').checked;
+  applyLayers();
   state.walk.speed = state.walkSpeed ?? 1;
   state.logShown = 0;
   out('log').innerHTML = '';
@@ -433,6 +616,41 @@ function stopWalk() {
   const b = $('[data-act="walk"]');
   if (b) b.textContent = '▶ Walk visitors';
   renderStatus();
+  renderRules();
+}
+
+/** D34: the proximity rules and the screen rule, with what is happening under them right now. */
+function renderRules() {
+  const w = state.walk, L = state.layout;
+  const free = state.placement?.placed.filter((p) => !p.wall) ?? [], screens = state.placement?.placed.filter((p) => p.kind === 'screen') ?? [];
+  const name = (id) => esc(state.program.pieces.find((p) => p.id === id)?.name ?? id);
+  if (!w) {
+    out('rule-space').innerHTML = '';
+    out('rule-guard').innerHTML = L ? `<p class="rule-text">${free.length} free-standing piece${free.length === 1 ? '' : 's'} with guard rings (red on the plan, layer “Guard rings”).</p>` : '';
+    out('rule-screens').innerHTML = L ? `<p class="rule-text">${screens.length} screen${screens.length === 1 ? '' : 's'} with 2.5 m ranges (layer “Screen ranges”).</p>` : '';
+    out('rule-hint').hidden = false;
+    return;
+  }
+  out('rule-hint').hidden = true;
+  const c = w.crowd, act = c.agents.filter((a) => c.active(a));
+  const pairs = [];
+  for (let i = 0; i < act.length; i++) for (let j = i + 1; j < act.length; j++) {
+    const d = Math.hypot(act[i].pos[0] - act[j].pos[0], act[i].pos[1] - act[j].pos[1]);
+    if (d < PERSONAL_SPACE_M) pairs.push([act[i], act[j], d]);
+  }
+  pairs.sort((x, y) => x[2] - y[2]);
+  const stopped = act.filter((a) => a.stopFor);
+  out('rule-space').innerHTML = `<p class="rule-text"><b>${pairs.length}</b> pair${pairs.length === 1 ? '' : 's'} closer than 1 m · <b>${stopped.length}</b> stopped</p>${
+    pairs.length ? `<table class="rules"><tbody>${pairs.slice(0, 8).map(([a, b, d]) => `<tr><td>${esc(a.id)} ↔ ${esc(b.id)}</td><td class="num">${d.toFixed(2)} m</td><td>${
+      a.stopFor === b ? `${esc(a.id)} stops` : b.stopFor === a ? `${esc(b.id)} stops` : 'passing'}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  const PH = { waiting: 'waiting for staff', dispatched: 'staff on the way', stepping: 'stepping back' };
+  out('rule-guard').innerHTML = `<p class="rule-text"><b>${c.guard.calls.size}</b> open call${c.guard.calls.size === 1 ? '' : 's'} · ${c.stats.calls} so far</p>${
+    c.guard.calls.size ? `<table class="rules"><tbody>${[...c.guard.calls].map(([vid, call]) => `<tr><td>${esc(vid)}</td><td>${name(call.artwork)}</td><td>${PH[call.phase] ?? esc(call.phase)}${call.staff ? ` (${esc(call.staff)})` : ''}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  out('rule-screens').innerHTML = c.screens.length ? `<table class="rules"><tbody>${c.screens.map((s) => {
+    let best = null;
+    for (const a of act) if (a.role === 'visitor') { const d = Math.hypot(a.pos[0] - s.piece.x, a.pos[1] - s.piece.y); if (!best || d < best.d) best = { a, d }; }
+    return `<tr><td>${name(s.id)}</td><td>${s.on ? '<span class="ok">ON</span>' : 'off'}</td><td>${best ? `nearest ${esc(best.a.id)} ${best.d.toFixed(1)} m` : '—'}</td></tr>`;
+  }).join('')}</tbody></table>` : '<p class="rule-text">No screens in this program.</p>';
 }
 
 /** The global log of the walking agents (M12 categories). */
@@ -457,7 +675,7 @@ function updateWalk(dt) {
   if (!w) return;
   w.update(dt);
   uiClock += dt;
-  if (uiClock > 0.25) { uiClock = 0; w.uiTick(); renderLog(); renderStatus(); }
+  if (uiClock > 0.25) { uiClock = 0; w.uiTick(); renderLog(); renderStatus(); renderRules(); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,7 +697,7 @@ async function exportAs(kind) {
   const msg = out('export-msg');
   try {
     if (kind === 'obj') { download(`${fileBase()}.obj`, exportOBJ(state.layout, state.placement), 'model/obj'); msg.innerHTML = '<span class="ok">Saved the .obj.</span>'; }
-    if (kind === 'dxf') { download(`${fileBase()}.dxf`, exportDXF(state.layout, state.placement), 'application/dxf'); msg.innerHTML = '<span class="ok">Saved the .dxf.</span>'; }
+    if (kind === 'dxf') { download(`${fileBase()}.dxf`, exportDXF(state.layout, state.placement, { measures: state.measures }), 'application/dxf'); msg.innerHTML = '<span class="ok">Saved the .dxf.</span>'; }
     if (kind === '3dm') {
       msg.textContent = 'Loading rhino3dm…';
       const rhino = await loadRhino();
@@ -504,6 +722,8 @@ function setSite(site) {
   stopWalk();
   state.site = site;
   state.layout = null; state.placement = null; state.result = null; state.evaluation = null;
+  state.measures = []; if (state.draft) state.draft.pts = [];
+  newLayout(); renderMeasures();
   out('score').innerHTML = ''; out('pieces-result').innerHTML = ''; out('galleries-result').innerHTML = '';
   out('emerge-msg').textContent = '';
   renderSite(); renderLayout();
@@ -518,6 +738,22 @@ function setTab(name) {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button, [data-site]');
   if (!t) return;
+  if (t.closest('#toolbar') && t.closest('.menu-pop') && !(t.closest('[data-keep-open]') && /menuitem(checkbox|radio)/.test(t.getAttribute('role')))) closeMenus();
+  if (t.classList.contains('menu-btn')) {
+    const menu = t.closest('.menu'), pop = menu.querySelector('.menu-pop');
+    closeMenus(menu);
+    pop.hidden = !pop.hidden;
+    t.setAttribute('aria-expanded', String(!pop.hidden));
+    return;
+  }
+  if (t.dataset.view) return setView(t.dataset.view);
+  if (t.dataset.layer) { state.layers[t.dataset.layer] = !state.layers[t.dataset.layer]; return applyLayers(); }
+  if (t.dataset.tool) return setTool(t.dataset.tool);
+  if (t.dataset.snap) { state.snapEnds = !state.snapEnds; return renderSnapMenu(); }
+  if (t.dataset.grid !== undefined) { state.grid = Number(t.dataset.grid); return renderSnapMenu(); }
+  if (t.dataset.pcModel !== undefined) return chooseModel(Number(t.dataset.pcModel));
+  if (t.dataset.pcModelDel !== undefined) return removeModel(Number(t.dataset.pcModelDel));
+  if (t.dataset.prop) return propAction(t.dataset.prop);
   if (t.dataset.winClose) return state.walk?.closeWindow(t.dataset.winClose);
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.site) return setSite(state.sites[Number(t.dataset.site)]);
@@ -557,6 +793,13 @@ document.addEventListener('click', (e) => {
     case 'save-program': download(`${fileBase()}_program.json`, JSON.stringify(state.programInput, null, 2), 'application/json'); break;
     case 'emerge': emergeLayout(); break;
     case 'quick': stopWalk(); quickLayout(); break;
+    case 'evaluate': evaluateLayout(); break;
+    case 'fit': zoomExtents(); break;
+    case 'undo': undo(); break;
+    case 'redo': redo(); break;
+    case 'deselect': deselect(); break;
+    case 'clear-measures': if (state.measures.length) { pushUndo(); state.measures = []; renderMeasures(); } break;
+    case 'help': { const h = $('#help'); h.hidden = !h.hidden; t.setAttribute('aria-expanded', String(!h.hidden)); break; }
     case 'walk': if (state.walk) stopWalk(); else startWalk(); break;
     case 'walk-add-visitor': if (!state.walk) startWalk(); state.walk.addVisitor(); break;
     case 'walk-add-staff': if (!state.walk) startWalk(); state.walk.addStaff(); break;
@@ -587,6 +830,9 @@ document.addEventListener('change', async (e) => {
   if (t === input('title')) { pi.title = t.value; return renderStatus(); }
   if (t === input('cones-all')) { if (state.walk) state.walk.conesForAll = t.checked; return; }
   if (t === input('lines-all')) { if (state.walk) state.walk.linesForAll = t.checked; return; }
+  if (t === input('space-all')) { if (state.walk) state.walk.spaceForAll = t.checked; return; }
+  if (t.dataset.propIn) return propChanged(t);
+  if (t === input('piece-model') && t.files[0]) { await loadPieceModel(t.files[0]); t.value = ''; return; }
   if (t.dataset.logFilter) { out('log').classList.toggle(`hide-${t.dataset.logFilter}`, !t.checked); return; }
   if (t === input('narrative')) { pi.narrative = t.checked; return programChanged(); }
   if (t === input('fill-mode') || t === input('fill-seed')) { renderProgram(); return programChanged(); }
@@ -618,24 +864,428 @@ document.addEventListener('change', async (e) => {
   }
 });
 
-// Picking the entrance/exit, and hover tips on pieces
+// ---------------------------------------------------------------------------------------------
+// D33: views, scale bar, north arrow
+// ---------------------------------------------------------------------------------------------
+function setView(v) {
+  state.view = v;
+  cam = v === 'persp' ? perspCam : orthoCam;
+  controls.object = cam;
+  controls.enableRotate = v !== 'plan';
+  controls.minPolarAngle = 0;
+  controls.maxPolarAngle = v === 'plan' ? 0 : Math.PI * 0.49;
+  controls.mouseButtons.LEFT = v === 'plan' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+  controls.touches.ONE = v === 'plan' ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  zoomExtents();
+}
+
+/** Centre the view in the space the drawer leaves free (wide screens only). */
+function fitView() {
+  const w = window.innerWidth, h = window.innerHeight, aspect = w / h;
+  perspCam.aspect = aspect;
+  const H = state.orthoH;
+  Object.assign(orthoCam, { left: -H * aspect, right: H * aspect, top: H, bottom: -H });
+  const drawer = $('#drawer');
+  const shift = w > 900 && !drawer.classList.contains('collapsed') ? (drawer.offsetWidth + 20) / 2 : 0;
+  for (const c of [perspCam, orthoCam]) {
+    if (shift) c.setViewOffset(w, h, shift, 0, w, h); else c.clearViewOffset();
+    c.updateProjectionMatrix();
+  }
+  renderer.setSize(w, h);
+  labels.setSize(w, h);
+}
+
+const NICE = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+const scaleEl = $('#scalebar'), northEl = $('#north');
+/** The scale bar (pixels per metre at the target) and the north arrow, every frame. */
+function updateOverlay() {
+  const r = renderer.domElement.getBoundingClientRect();
+  const toPx = (v) => { const q = v.clone().project(cam); return [((q.x + 1) / 2) * r.width, ((1 - q.y) / 2) * r.height]; };
+  const t = controls.target, right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).normalize();
+  const a = toPx(t), b = toPx(t.clone().add(right));
+  const ppm = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!Number.isFinite(ppm) || ppm <= 0) return;
+  state.ppm = ppm;
+  const len = [...NICE].reverse().find((m) => m * ppm <= 140) ?? NICE[0];
+  scaleEl.firstElementChild.style.width = `${Math.round(len * ppm)}px`;
+  const txt = `${len < 1 ? len.toFixed(1) : len} m`;
+  if (scaleEl.lastElementChild.textContent !== txt) scaleEl.lastElementChild.textContent = txt;
+  const n = toPx(t.clone().add(new THREE.Vector3(0, 0, -1)));
+  northEl.lastElementChild.style.transform = `rotate(${Math.atan2(n[0] - a[0], -(n[1] - a[1]))}rad)`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// D33: snapping — grid steps, and wall ends, door edges and centres, piece corners and centres
+// ---------------------------------------------------------------------------------------------
+let snapCache = null;
+function snapPoints() {
+  if (snapCache) return snapCache;
+  const pts = [], L = state.layout;
+  const s = state.site;
+  for (const l of L ? siteOutline(L) : []) pts.push(l.axis === 'v' ? [l.at, l.from] : [l.from, l.at], l.axis === 'v' ? [l.at, l.to] : [l.to, l.at]);
+  if (!L) { for (const q of [[0, 0], [s.nx, 0], [s.nx, s.ny], [0, s.ny]]) pts.push(q); }
+  if (L) {
+    for (const w of wallPieces(L)) pts.push(w.axis === 'v' ? [w.at, w.from] : [w.from, w.at], w.axis === 'v' ? [w.at, w.to] : [w.to, w.at]);
+    for (const d of L.doors) pts.push(d.centre, d.axis === 'v' ? [d.at, d.from] : [d.from, d.at], d.axis === 'v' ? [d.at, d.to] : [d.to, d.at]);
+    for (const p of state.placement.placed) pts.push([p.x, p.y], ...footprintPolygon(p).filter((_, i, a) => a.length <= 8 || i % Math.ceil(a.length / 8) === 0));
+  }
+  for (const m of state.measures) pts.push(...m.pts);
+  return (snapCache = pts);
+}
+/** { p, kind: 'end' | 'grid' | null } for a plan point. */
+function snapPoint(p) {
+  if (!state.snapOn) return { p, kind: null };
+  if (state.snapEnds) {
+    const q = snapToPoints(p, [...snapPoints(), ...(state.draft?.pts ?? [])], 12 / state.ppm);
+    if (q) return { p: [...q], kind: 'end' };
+  }
+  if (state.grid > 0) return { p: snapToGrid(p, state.grid), kind: 'grid' };
+  return { p, kind: null };
+}
+function renderSnapMenu() {
+  document.querySelectorAll('[data-snap]').forEach((b) => { b.classList.toggle('on', state.snapEnds); b.setAttribute('aria-checked', String(state.snapEnds)); });
+  document.querySelectorAll('[data-grid]').forEach((b) => { const on = Number(b.dataset.grid) === state.grid; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+}
+const snapMark = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(x * 0.12, 0, z * 0.12))),
+  new THREE.LineBasicMaterial({ color: 0xffe08a, depthTest: false }));
+snapMark.renderOrder = 10; snapMark.visible = false;
+scene.add(snapMark);
+function showSnap(sp) {
+  snapMark.visible = !!sp;
+  if (!sp) return;
+  snapMark.position.copy(P(sp.p[0], sp.p[1], 0.05));
+  snapMark.scale.setScalar(Math.max(0.5, 14 / state.ppm / 0.12 / 2.5));
+  snapMark.material.color.setHex(sp.kind === 'end' ? 0xffe08a : 0x8592a3);
+  snapMark.rotation.y = sp.kind === 'end' ? Math.PI / 4 : 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// D32: selection, moving and turning pieces, the Properties palette, undo
+// ---------------------------------------------------------------------------------------------
+const hint = $('#tool-hint');
+let hintTimer = null;
+function flash(html, ms = 3500) {
+  hint.innerHTML = html; hint.hidden = false;
+  clearTimeout(hintTimer);
+  if (ms) hintTimer = setTimeout(() => { if (!state.tool) hint.hidden = true; else toolHint(); }, ms);
+}
+const issueText = (issues) => issues.map((i) => ISSUE_TEXT[i]).join('; ');
+
+function select(id) {
+  if (state.selected && state.selected !== id) tint(state.selected, null);
+  state.selected = id;
+  if (id) tint(id, 'selected');
+  renderProps();
+}
+function deselect() { select(null); }
+
+function snapshot() { return structuredClone({ placement: state.placement, measures: state.measures, programInput: state.programInput }); }
+function pushUndo() { state.undo.push(snapshot()); if (state.undo.length > 60) state.undo.shift(); state.redo = []; updateUndoButtons(); }
+function restore(snap) {
+  const progChanged = JSON.stringify(snap.programInput.pieces.map((p) => [p.w, p.d, p.h, p.priority, p.model?.name])) !== JSON.stringify(state.programInput.pieces.map((p) => [p.w, p.d, p.h, p.priority, p.model?.name]));
+  state.placement = snap.placement; state.measures = snap.measures; state.programInput = snap.programInput;
+  if (progChanged) { renderProgram(); }
+  if (state.selected && !state.placement?.placed.some((p) => p.id === state.selected)) state.selected = null;
+  renderLayout(); renderMeasures(); updateUndoButtons();
+}
+function undo() { if (!state.undo.length || state.walk) return; state.redo.push(snapshot()); restore(state.undo.pop()); }
+function redo() { if (!state.redo.length || state.walk) return; state.undo.push(snapshot()); restore(state.redo.pop()); }
+function updateUndoButtons() {
+  $('[data-act="undo"]').disabled = !state.undo.length;
+  $('[data-act="redo"]').disabled = !state.redo.length;
+}
+
+/** The layout was edited by hand: the score shown is for the layout before. */
+function edited(what) {
+  if (state.result) out('emerge-msg').innerHTML = `<span class="warn">${esc(what)}: the score is for the layout before. Evaluate this layout to update it.</span>`;
+}
+
+/** Apply a changed piece if it is allowed; returns its issues. */
+function commitPiece(piece, what) {
+  if (state.walk) { flash('Stop the walk to edit pieces.'); return null; }
+  const issues = pieceIssues(state.layout, state.placement, piece);
+  const blocking = issues.filter((i) => BLOCKING.includes(i));
+  if (blocking.length) { flash(`<span class="no">Not applied:</span> ${esc(issueText(blocking))}.`); renderProps(); return issues; }
+  pushUndo();
+  state.placement = withPiece(state.placement, piece);
+  snapCache = null;
+  refreshPiece(piece);
+  if (issues.includes('passage')) flash(`<span class="warn">Allowed, but it ${esc(ISSUE_TEXT.passage)}.</span>`);
+  edited(what);
+  renderProps();
+  return issues;
+}
+const placedById = (id) => state.placement?.placed.find((p) => p.id === id);
+const programIndex = (id) => state.program.pieces.findIndex((p) => p.id === id);
+
+function rotateSelected(deg) {
+  const p = placedById(state.selected);
+  if (!p) return;
+  if (p.wall) { flash('Wall pieces face into their gallery; drag them along a wall instead.'); return; }
+  commitPiece({ ...p, rot: p.rot + (deg * Math.PI) / 180 }, `${state.program.pieces[programIndex(p.id)]?.name ?? p.id} turned`);
+}
+
+const DEG = 180 / Math.PI;
+const norm360 = (a) => ((Math.round(a * DEG * 10) / 10) % 360 + 360) % 360;
+function renderProps() {
+  const box = $('#props'), p = placedById(state.selected);
+  if (!p) { box.hidden = true; return; }
+  box.hidden = false;
+  const n = state.program.pieces[programIndex(p.id)] ?? { name: p.id };
+  const g = state.layout.galleries[p.gallery];
+  const issues = pieceIssues(state.layout, state.placement, p);
+  const area = Math.abs(polygonArea(footprintPolygon(p)));
+  out('props-kind').textContent = ` ${p.kind}${p.model ? ' · 3D model' : ''}`;
+  const num = (key, val, step, dis = false, unit = 'm') => `<span>${key === 'rot' ? 'Rotation' : { x: 'X', y: 'Y', w: 'Width', d: 'Depth', h: 'Height' }[key]}</span>
+    <label class="pv"><input type="number" step="${step}" data-prop-in="${key}" value="${val}"${dis ? ' disabled' : ''} aria-label="${key}"> <small>${unit}</small></label>`;
+  out('props').innerHTML = `<div class="props-grid">
+    <span>Name</span><span class="ro">${esc(n.name)} <small class="rel">${esc(p.id)}</small></span>
+    <span>Gallery</span><span class="ro">${g ? `${esc(g.id)} ${esc(g.name)}` : '—'}</span>
+    ${num('x', p.x.toFixed(2), 0.05)}${num('y', p.y.toFixed(2), 0.05)}
+    ${num('rot', norm360(p.rot), 15, p.wall, '°')}
+    ${num('w', p.w.toFixed(2), 0.05, !!p.model)}${num('d', p.d.toFixed(2), 0.05, !!p.model)}${num('h', p.h.toFixed(2), 0.05, !!p.model)}
+    <span>Priority</span><select data-prop-in="priority" aria-label="Priority">${[1, 2, 3, 4, 5].map((v) => `<option${v === p.priority ? ' selected' : ''}>${v}</option>`).join('')}</select>
+    <span>Footprint</span><span class="ro">${area.toFixed(2)} m²${p.model ? ' (model hull)' : ''}${p.wall ? '' : ` · guard ring ${Math.abs(polygonArea(offsetOutline(footprintPolygon(p), 1))).toFixed(1)} m²`}</span>
+  </div>
+  <div class="props-issues">${issues.length ? issues.map((i) => `<span class="${BLOCKING.includes(i) ? 'no' : 'warn'}">⚠ ${esc(ISSUE_TEXT[i])}</span>`).join('') : '<span class="ok">✓ allowed here</span>'}</div>
+  <div class="btns">${p.wall ? '' : '<button data-prop="rot-">⟲ 15°</button><button data-prop="rot+">⟳ 15°</button>'}
+    ${p.wall ? '' : p.model ? '<button data-prop="model-del">Remove 3D model</button>' : '<button data-prop="model">Import 3D model…</button>'}
+    <button data-prop="zoom">Zoom to</button></div>`;
+}
+
+function propChanged(t) {
+  const p = placedById(state.selected);
+  if (!p) return;
+  const key = t.dataset.propIn, v = Number(t.value);
+  const name = state.program.pieces[programIndex(p.id)]?.name ?? p.id;
+  if (key === 'priority') {
+    pushUndo();
+    const i = programIndex(p.id);
+    if (i >= 0) state.programInput.pieces[i].priority = v;
+    state.placement = withPiece(state.placement, { ...p, priority: v });
+    normalize(); renderProgram(); refreshPiece(placedById(p.id)); edited(`${name} is now priority ${v}`); renderProps();
+    return;
+  }
+  if (!Number.isFinite(v)) return renderProps();
+  if (key === 'x' || key === 'y') {
+    const res = movePiece(state.layout, state.placement, p.id, key === 'x' ? [v, p.y] : [p.x, v]);
+    commitPiece(res.piece, `${name} moved`);
+  } else if (key === 'rot') {
+    commitPiece({ ...p, rot: v / DEG }, `${name} turned`);
+  } else if (['w', 'd', 'h'].includes(key) && v > 0.01) {
+    const i = programIndex(p.id), before = state.undo.length;
+    const issues = commitPiece({ ...p, [key]: v }, `${name} resized`);
+    if (state.undo.length > before && i >= 0) { state.programInput.pieces[i][key] = v; normalize(); renderProgram(); }
+    void issues;
+  }
+}
+
+function propAction(act) {
+  const p = placedById(state.selected);
+  if (!p) return;
+  if (act === 'rot-') rotateSelected(-15);
+  if (act === 'rot+') rotateSelected(15);
+  if (act === 'model') chooseModel(programIndex(p.id));
+  if (act === 'model-del') removeModel(programIndex(p.id));
+  if (act === 'zoom') {
+    const d = Math.max(p.w, p.d) * 3 + 4, target = P(p.x, p.y, 0), off = cam.position.clone().sub(controls.target).setLength(d * (state.view === 'persp' ? 1 : 3));
+    controls.target.copy(target); cam.position.copy(target).add(off);
+    if (state.view !== 'persp') { orthoCam.zoom = state.orthoH / d; orthoCam.updateProjectionMatrix(); }
+    controls.update();
+  }
+}
+
+function cancelDrag() {
+  const d = state.drag;
+  if (!d) return;
+  state.drag = null;
+  controls.enabled = true;
+  if (d.piece) refreshPiece(placedById(d.id));
+  showSnap(null);
+}
+
+// ---------------------------------------------------------------------------------------------
+// D31: a 3D model for a piece
+// ---------------------------------------------------------------------------------------------
+function chooseModel(i) {
+  if (i < 0) return;
+  state.modelFor = i;
+  input('piece-model').click();
+}
+async function loadPieceModel(file) {
+  const i = state.modelFor, msg = out('program-msg');
+  if (i === null || !state.programInput.pieces[i]) return;
+  msg.className = 'msg'; msg.textContent = `Reading ${file.name}…`;
+  try {
+    let model;
+    if (/\.3dm$/i.test(file.name)) { const rhino = await loadRhino(); model = parse3dm(await file.arrayBuffer(), rhino); }
+    else model = parseOBJ(await file.text());
+    const m = pieceModel(model, { up: input('piece-up').value, unit: input('piece-unit').value, name: file.name.replace(/\.[^.]+$/, '') });
+    applyModel(i, m, `${file.name}: ${m.w} × ${m.d} × ${m.h} m, a ${m.hull.length}-sided footprint of ${Math.abs(polygonArea(m.hull)).toFixed(2)} m², ${m.triangles.length} triangles.`);
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = `Could not use ${file.name}: ${err.message ?? err}`;
+  }
+}
+function removeModel(i) {
+  if (i < 0 || !state.programInput.pieces[i]?.model) return;
+  applyModel(i, null, 'Model removed: the piece is a box of its typed size again.');
+}
+/** Put a model on program piece i (or take it off), and on the placed piece if it can stay where it is. */
+function applyModel(i, m, text) {
+  const msg = out('program-msg'), pin = state.programInput.pieces[i];
+  pushUndo();
+  if (m) { pin.model = m; if (KINDS[pin.kind]?.wall) pin.kind = 'installation'; } else delete pin.model;
+  normalize(); renderProgram();
+  const n = state.program.pieces[i], p = placedById(n.id);
+  let note = '';
+  if (p && !p.wall) {
+    const piece = { ...p, kind: n.kind, w: n.w, d: n.d, h: n.h, model: n.model, hull: n.model?.hull ?? null };
+    const issues = pieceIssues(state.layout, state.placement, piece), blocking = issues.filter((x) => BLOCKING.includes(x));
+    if (blocking.length) note = ` It does not fit where the piece stands (${issueText(blocking)}): move it, or lay out again.`;
+    else {
+      state.placement = withPiece(state.placement, piece); snapCache = null; refreshPiece(piece); renderProps();
+      edited(`${n.name} has a new shape`);
+      if (issues.includes('passage')) note = ` It ${ISSUE_TEXT.passage}.`;
+    }
+  } else if (p) note = ' Lay out again to place it as an installation.';
+  msg.className = note ? 'msg' : 'msg ok';
+  msg.innerHTML = `${esc(text)}${note ? ` <span class="warn">${esc(note)}</span>` : ''}`;
+  programChanged();
+}
+
+// ---------------------------------------------------------------------------------------------
+// D35: measuring distances and areas
+// ---------------------------------------------------------------------------------------------
+function toolHint() {
+  if (!state.tool) { hint.hidden = true; return; }
+  const n = state.draft?.pts.length ?? 0;
+  hint.innerHTML = state.tool === 'dist'
+    ? `<b>Distance</b> · click points${n >= 2 ? ` · <b>${measureLabel({ type: 'dist', pts: state.draft.pts })}</b>` : ''} · double-click or Enter to finish · Backspace undoes a point · Esc ${n ? 'cancels' : 'exits'}`
+    : `<b>Area</b> · click corners${n >= 3 ? ` · <b>${measureLabel({ type: 'area', pts: state.draft.pts })}</b>` : ''} · double-click or Enter to close · Backspace undoes a point · Esc ${n ? 'cancels' : 'exits'}`;
+  hint.hidden = false;
+}
+function setTool(t) {
+  if (state.tool === t) t = null;
+  state.tool = t;
+  state.draft = t ? { type: t, pts: [] } : null;
+  deselect();
+  renderer.domElement.style.cursor = t ? 'crosshair' : '';
+  document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+  if (!t) showSnap(null);
+  toolHint(); renderMeasures();
+}
+function finishDraft() {
+  const d = state.draft;
+  if (!d) return;
+  if ((d.type === 'dist' && d.pts.length >= 2) || (d.type === 'area' && d.pts.length >= 3)) {
+    pushUndo();
+    state.measures.push({ type: d.type, pts: d.pts.map((q) => [...q]) });
+    snapCache = null;
+  }
+  state.draft = { type: d.type, pts: [] };
+  toolHint(); renderMeasures();
+}
+const DIM = { dist: 0xffe08a, area: 0xa8f0d0 };
+function renderMeasures() {
+  clear(groups.dims);
+  const all = [...state.measures];
+  if (state.draft?.pts.length) all.push({ ...state.draft, pts: state.hover ? [...state.draft.pts, state.hover] : state.draft.pts, draft: true });
+  for (const m of all) {
+    const segs = [], pts = m.pts;
+    const seg = (a, b) => { const A = P(a[0], a[1], 0.06), B = P(b[0], b[1], 0.06); segs.push(A.x, A.y, A.z, B.x, B.y, B.z); };
+    const n = m.type === 'area' && pts.length >= 3 ? pts.length : pts.length - 1;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      seg(a, b);
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1e-6) continue;
+      const nx = -(b[1] - a[1]) / len * 0.15, ny = (b[0] - a[0]) / len * 0.15;   // end ticks, as on a dimension line
+      if (m.type === 'dist') for (const q of [a, b]) seg([q[0] - nx, q[1] - ny], [q[0] + nx, q[1] + ny]);
+      if (m.type === 'dist' && len > 0.05) groups.dims.add(label('dim ly-dims', `${len.toFixed(2)} m`, P((a[0] + b[0]) / 2 + nx * 1.6, (a[1] + b[1]) / 2 + ny * 1.6, 0.1)));
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+    const line = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: DIM[m.type], depthTest: false, transparent: true, opacity: m.draft ? 0.7 : 1 }));
+    line.renderOrder = 9;
+    groups.dims.add(line);
+    if (m.type === 'area' && pts.length >= 3) {
+      const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+      const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: DIM.area, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }));
+      fill.rotation.x = -Math.PI / 2; fill.position.y = 0.05;
+      groups.dims.add(fill);
+      const c = pts.reduce((acc, q) => [acc[0] + q[0] / pts.length, acc[1] + q[1] / pts.length], [0, 0]);
+      groups.dims.add(label('dim area ly-dims', esc(measureLabel(m)), P(c[0], c[1], 0.1)));
+    } else if (m.type === 'dist' && pts.length > 2) {
+      groups.dims.add(label('dim ly-dims', `Σ ${measureSummary(m).total.toFixed(2)} m`, P(pts.at(-1)[0], pts.at(-1)[1], 0.4)));
+    }
+  }
+  if (state.tool) toolHint();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pointer: picking the entrance/exit, agents, pieces; dragging; measuring; hover tips; coordinates
+// ---------------------------------------------------------------------------------------------
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 function ray(e) {
   const r = renderer.domElement.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
+  raycaster.setFromCamera(ndc, cam);
+}
+/** The plan point under the pointer, or null. */
+function groundAt(e) {
+  ray(e);
+  const hit = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(ground, hit) ? [hit.x, -hit.z] : null;
 }
 let downAt = null;
-renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downAt = [e.clientX, e.clientY];
+  if (e.button !== 0 || state.tool || state.picking || state.walk || !state.layout) return;
+  ray(e);
+  const hit = raycaster.intersectObjects(pickables.filter((m) => m.visible && groups.exhibits.visible))[0];
+  if (!hit) return;
+  const id = hit.object.userData.piece.id, p = placedById(id), g = groundAt(e);
+  select(id);
+  if (!g) return;
+  state.drag = { id, off: [p.x - g[0], p.y - g[1]], piece: null, issues: [] };
+  controls.enabled = false;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
 renderer.domElement.addEventListener('pointerup', (e) => {
+  const d = state.drag;
+  if (d) {
+    state.drag = null;
+    controls.enabled = true;
+    showSnap(null);
+    if (d.piece) {
+      const blocking = d.issues.filter((i) => BLOCKING.includes(i));
+      if (blocking.length) { refreshPiece(placedById(d.id)); tint(d.id, 'selected'); flash(`<span class="no">Moved back:</span> the piece ${esc(issueText(blocking))}.`); }
+      else commitPiece(d.piece, `${state.program.pieces[programIndex(d.id)]?.name ?? d.id} moved`);
+      tint(d.id, 'selected');
+    }
+    return;
+  }
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  if (state.tool) {   // D35: add a point
+    const g = groundAt(e);
+    if (!g) return;
+    const q = snapPoint(g).p, pts = state.draft.pts, last = pts.at(-1);
+    if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 1e-6) pts.push(q);
+    renderMeasures();
+    return;
+  }
   ray(e);
   if (state.walk && !state.picking) {   // M11: click an agent to open its window
     const id = state.walk.pick(raycaster);
     if (id) { state.walk.openWindow(id); state.walk.uiTick(); }
     return;
   }
-  if (!state.picking) return;
+  if (!state.picking) {   // a click on empty floor deselects
+    if (!raycaster.intersectObjects(pickables)[0]) deselect();
+    return;
+  }
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(ground, hit)) return;
   const s = state.site, i = Math.floor(hit.x), j = Math.floor(-hit.z);
@@ -649,36 +1299,89 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   state.picking = null;
   setSite(s);
 });
+renderer.domElement.addEventListener('dblclick', (e) => { if (state.tool) { e.preventDefault(); finishDraft(); } });
 const tip = $('#hover-tip');
 renderer.domElement.addEventListener('pointermove', (e) => {
+  const g = groundAt(e);
+  out('coords').textContent = g ? `X ${g[0].toFixed(2)}  Y ${g[1].toFixed(2)} m` : '';
+  if (state.drag && g) {   // D32: drag with live validation
+    const d = state.drag;
+    let q = [g[0] + d.off[0], g[1] + d.off[1]];
+    const sp = state.snapOn && state.grid > 0 ? { p: snapToGrid(q, state.grid), kind: 'grid' } : null;
+    if (sp) q = sp.p;
+    const res = movePiece(state.layout, state.placement, d.id, q);
+    if (!res) return;
+    d.piece = res.piece; d.issues = res.issues;
+    refreshPiece(res.piece);
+    const bad = res.issues.some((i) => BLOCKING.includes(i));
+    tint(d.id, bad ? 'bad' : res.issues.length ? 'warn' : 'selected');
+    showSnap(sp && !d.piece.wall ? { p: [d.piece.x, d.piece.y], kind: 'grid' } : null);
+    tip.innerHTML = `<b>${d.piece.x.toFixed(2)}, ${d.piece.y.toFixed(2)}</b>${res.issues.length ? ` · <span class="${bad ? 'no' : 'warn'}">${esc(issueText(res.issues))}</span>` : ''}`;
+    tip.style.display = 'block'; tip.style.left = `${e.clientX + 14}px`; tip.style.top = `${e.clientY + 14}px`;
+    return;
+  }
+  if (state.tool) {
+    const sp = g ? snapPoint(g) : null;
+    state.hover = sp?.p ?? null;
+    showSnap(sp?.kind ? sp : null);
+    if (state.draft?.pts.length) renderMeasures();
+    tip.style.display = 'none';
+    return;
+  }
   ray(e);
-  const hit = raycaster.intersectObjects(pickables)[0];
-  if (!hit) { tip.style.display = 'none'; return; }
+  const hit = raycaster.intersectObjects(pickables.filter(() => groups.exhibits.visible))[0];
+  if (!hit) { tip.style.display = 'none'; renderer.domElement.style.cursor = ''; return; }
+  renderer.domElement.style.cursor = state.walk ? '' : 'move';
   const p = hit.object.userData.piece;
   const row = state.result?.rows.find((x) => x.id === p.id);
-  tip.innerHTML = `<b>${esc(p.name)}</b> · ${esc(p.kind)} · ${p.w.toFixed(2)} × ${p.d.toFixed(2)} × ${p.h.toFixed(2)} m · priority ${p.priority}${
+  tip.innerHTML = `<b>${esc(p.name)}</b> · ${esc(p.kind)}${p.model ? ' (3D model)' : ''} · ${p.w.toFixed(2)} × ${p.d.toFixed(2)} × ${p.h.toFixed(2)} m · priority ${p.priority}${
     row ? `<br>perception ${row.perception.toFixed(2)} (expected ${row.expected.toFixed(2)}) · seen ${row.viewTime.toFixed(1)} s · interest ${Math.round(row.interest * 100)}%` : ''}`;
   tip.style.display = 'block';
   tip.style.left = `${e.clientX + 14}px`;
   tip.style.top = `${e.clientY + 14}px`;
 });
 
-/** Centre the view in the space the drawer leaves free (wide screens only). */
-function fitView() {
-  const w = window.innerWidth, h = window.innerHeight;
-  camera.aspect = w / h;
-  const drawer = $('#drawer');
-  const shift = w > 900 && !drawer.classList.contains('collapsed') ? (drawer.offsetWidth + 20) / 2 : 0;
-  if (shift) camera.setViewOffset(w, h, shift, 0, w, h); else camera.clearViewOffset();
-  camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
-  labels.setSize(w, h);
+// ---------------------------------------------------------------------------------------------
+// Menus, keys
+// ---------------------------------------------------------------------------------------------
+function closeMenus(except = null) {
+  for (const m of document.querySelectorAll('#toolbar .menu')) {
+    if (m === except) continue;
+    m.querySelector('.menu-pop').hidden = true;
+    m.querySelector('.menu-btn').setAttribute('aria-expanded', 'false');
+  }
 }
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('#toolbar .menu')) closeMenus();
+  if (!e.target.closest('#help, [data-act="help"]')) { $('#help').hidden = true; $('[data-act="help"]').setAttribute('aria-expanded', 'false'); }
+});
+
 window.addEventListener('resize', fitView);
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('input:not([type=checkbox]):not([type=radio]), select, textarea')) return;
-  if (e.key === 'Escape' && state.walk?.wins.length) state.walk.closeWindow(state.walk.wins.at(-1).id);
-  if (e.key === ' ' && state.walk) { e.preventDefault(); $('[data-act="walk-pause"]').click(); }
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
+  if (mod && k === 'y') { e.preventDefault(); return redo(); }
+  if (mod || e.altKey) return;
+  if (e.key === 'Escape') {
+    closeMenus(); $('#help').hidden = true;
+    if (state.drag) return cancelDrag();
+    if (state.tool) { if (state.draft.pts.length) { state.draft.pts = []; renderMeasures(); toolHint(); } else setTool(null); return; }
+    if (state.walk?.wins.length) return state.walk.closeWindow(state.walk.wins.at(-1).id);
+    if (state.selected) return deselect();
+    return;
+  }
+  if (e.key === 'Enter' && state.tool) { e.preventDefault(); return finishDraft(); }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && state.tool) { e.preventDefault(); state.draft.pts.pop(); return renderMeasures(); }
+  if (e.key === ' ' && state.walk) { e.preventDefault(); $('[data-act="walk-pause"]').click(); return; }
+  if (k === 't') return setView('plan');
+  if (k === 'i') return setView('axo');
+  if (k === 'p') return setView('persp');
+  if (k === 'z') return zoomExtents();
+  if (k === 'd') return setTool('dist');
+  if (k === 'a') return setTool('area');
+  if (k === 's') { state.snapOn = !state.snapOn; flash(`Snapping ${state.snapOn ? 'on' : 'off'}.`, 1500); return; }
+  if (k === 'r' && state.selected) return rotateSelected(e.shiftKey ? -15 : 15);
 });
 new ResizeObserver(fitView).observe($('#drawer'));
 
@@ -687,27 +1390,36 @@ new ResizeObserver(fitView).observe($('#drawer'));
 // ---------------------------------------------------------------------------------------------
 renderProgram();
 renderLayers();
+renderLayersMenu();
+renderSnapMenu();
+updateUndoButtons();
 fitView();
 renderSite();
 quickLayout();
+renderRules();
 const clock = new THREE.Clock();
 (function loop() {
   requestAnimationFrame(loop);
   const dt = clock.getDelta();
   updateWalk(dt);
   controls.update();
-  renderer.render(scene, camera);
-  labels.render(scene, camera);
+  renderer.render(scene, cam);
+  labels.render(scene, cam);
+  updateOverlay();
 })();
 
 // Read-only handle for tests and the console.
 window.designer = {
-  state, setSite, quickLayout, emergeLayout, exportOBJ: () => exportOBJ(state.layout, state.placement),
-  exportDXF: () => exportDXF(state.layout, state.placement), export3dm: async () => export3dm(state.layout, state.placement, await loadRhino()),
-  walk: () => state.walk, crowd: () => state.walk?.crowd, makeSite,
+  state, setSite, quickLayout, emergeLayout, evaluateLayout, setView, setTool, select, undo, redo, zoomExtents,
+  exportOBJ: () => exportOBJ(state.layout, state.placement),
+  exportDXF: () => exportDXF(state.layout, state.placement, { measures: state.measures }),
+  export3dm: async () => export3dm(state.layout, state.placement, await loadRhino()),
+  walk: () => state.walk, crowd: () => state.walk?.crowd, makeSite, pieceIssues: (p) => pieceIssues(state.layout, state.placement, p),
+  galleryAt: (x, y) => galleryAt(state.layout, [x, y]), cam: () => cam,
+  layerSize: (k) => groups[k].children.length, layerVisible: (k) => groups[k].visible, clipping: () => renderer.clippingPlanes.length,
   /** Screen pixel of plan point (x, y) at height h, e.g. to click it from a test. */
   screenOf(x, y, h = 0) {
-    const v = P(x, y, h).project(camera), r = renderer.domElement.getBoundingClientRect();
+    const v = P(x, y, h).project(cam), r = renderer.domElement.getBoundingClientRect();
     return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
   },
 };

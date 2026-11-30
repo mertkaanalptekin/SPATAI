@@ -174,8 +174,8 @@ The designer's visitors and staff behave as in the simulation. Both the evaluati
   Pieces are named in log lines.
 - **D29. Live view.** *Walk visitors* runs the crowd in the 3D view, with a visitor count, *＋ Visitor*, *＋ Staff*, pause (Space) and a speed of ×1, ×2 or ×4. It shows:
   - agents with labels carrying their main movement relation (M10);
-  - personal-space rings on stopped agents;
-  - a red ring around a piece with an open call and a dashed line from its staff member to the visitor;
+  - personal-space rings on stopped agents, or on everyone (an option);
+  - a red ring 1 m outside the footprint of a piece with an open call, and a dashed line from its staff member to the visitor;
   - screens lit while ON;
   - vision cones and movement lines for agents with an open window, or for everyone (two options).
 
@@ -186,6 +186,58 @@ The designer's visitors and staff behave as in the simulation. Both the evaluati
   - its activity.
 
   The newest visitor window also draws that visitor's own map on the floor: fog where it has not looked, galleries tinted by memory strength, its trail, rings on spotted pieces, misremembered positions joined to the truth, and its route. A **Log** tab holds the global log with category filters (movement off by default). The status bar counts visitors, staff, stopped agents, open calls, screens on, and visitors exploring or on a route.
+
+## Footprints, models, editing and drawing tools (D30–D35)
+
+The designer works like the CAD and modelling programs that architects and interior designers use: a plan view, layers, snapping, exact values in a properties palette, undo, and measuring.
+
+- **D30. Footprints.** A piece's footprint is its w × d rectangle, turned by its rotation, or the convex hull of its imported model (D31). Every proximity rule measures against the footprint:
+  - the artwork guard (D26: closer than 1 m) and the keep-clear zone (1.2 m);
+  - the passage check of placement and editing;
+  - the DXF exhibit outline (A-EQPM-EXHB).
+
+  The guard ring is drawn as the footprint pushed out by 1 m, with round corners (a Minkowski sum with a 1 m disc).
+- **D31. Piece models.** A sculpture or installation can carry an imported 3D model (.obj, or .3dm through rhino3dm.js), with an up axis and a unit as for sites (D3). Wall kinds become installations when given a model.
+  - **Normalising:** the model is centred on its footprint and stood on the floor. Its width, depth and height come from its bounds. Its footprint is the convex hull of its vertices seen from above. Models with more than 60 000 triangles are thinned. Models larger than 40 × 40 × 20 m are refused (usually a wrong unit).
+  - **Use:** the model is used in placement, in the crowd (D25–D27), in the score, in the view, and in every export (OBJ, 3DM: the mesh itself; DXF: its hull).
+  - **Interface:** ⬆ in the program table, or *Import 3D model…* in Properties. Programs save the model with the piece.
+- **D32. Editing pieces.**
+  - **Select and move:** click a piece to select it, and drag it to move it. Free-standing pieces snap to the grid. Wall pieces slide along the nearest wall of the gallery under the pointer, facing in.
+  - **Checks while dragging:**
+    - *outside* (not wholly inside one gallery, or within 0.1 m of its walls) and *overlap* (with another piece) turn the piece red and are not allowed: the piece goes back on drop;
+    - *passage* (no walkable way left between the gallery's doors, with the keep-clear zones) turns it amber and is allowed with a warning.
+  - **Turn:** R and Shift+R turn a free-standing piece by 15°.
+  - **Properties palette:** X, Y, rotation (degrees), width, depth, height (from the model when there is one), priority, footprint and guard-ring areas, and the current issues. Values are applied when allowed.
+  - **Undo:** Ctrl+Z and Ctrl+Y undo and redo moves, turns, property changes, models and measurements.
+  - **Evaluate this layout:** scores the layout as edited, with the same evaluation as D15–D16. After an edit, the score shown is marked as being for the layout before.
+  - Editing is off while visitors walk.
+- **D33. Views, layers and snapping.**
+  - **Views:**
+    - *Plan:* top, orthographic, north up; left-drag pans.
+    - *Axo:* orthographic, turnable.
+    - *3D:* perspective.
+
+    Keys: T, I, P; Z zooms to the extents.
+  - **On-screen aids:** a scale bar, a north arrow, and the cursor's X/Y in metres in the status bar.
+  - **Layers:** gallery floors, walls, doors and swings, exhibits, gallery labels, narrative route, guard rings, screen ranges, measurements, grid, imported building model, agents. A section cut at 1.2 m shows the plan as cut.
+  - **Snapping:** to a grid (none, 0.1, 0.25, 0.5 or 1 m), and to endpoints and centres: site corners, wall ends, door edges and centres, piece corners and centres, and measurement points. A marker shows the snap; S toggles snapping.
+- **D34. Proximity, seen.**
+  - **On the plan:**
+    - the 1 m guard ring of every free-standing piece (D30);
+    - the 2.5 m range of every screen, lit while the screen is ON.
+  - **Live:**
+    - the guard ring of a piece with an open call;
+    - personal-space rings;
+    - in each agent window, the distance to the nearest agent, to the nearest footprint and to the nearest screen, against the rules.
+  - **Rules tab:** each rule in words, with what is happening under it now:
+    - pairs closer than 1 m and who stopped;
+    - open calls with their phase and staff member;
+    - screens with ON/off and their nearest visitor.
+- **D35. Measuring.**
+  - **Distance (D):** a chain of points, with each segment's length and a running total.
+  - **Area (A):** a polygon, with its area and perimeter.
+
+  Click to add points (snapped as in D33). Double-click or Enter finishes, Backspace removes the last point, and Esc cancels, then leaves the tool. Measurements stay until cleared, undo like edits, and export to the DXF on A-ANNO-DIMS.
 
 ## Export (D18–D20)
 
@@ -208,7 +260,7 @@ The designer's visitors and staff behave as in the simulation. Both the evaluati
   | A-EQPM-EXHB | 6 | exhibit footprints |
   | A-ANNO-TEXT | 7 | exhibit labels |
   | A-ANNO-SYMB | 1 | narrative route arrows |
-  | A-ANNO-DIMS | 7 | overall dimensions |
+  | A-ANNO-DIMS | 7 | overall dimensions, and the user's measurements (D35) |
 
 ## Code and tests (D21)
 
@@ -217,7 +269,8 @@ The designer's visitors and staff behave as in the simulation. Both the evaluati
     - `program.js`, `sites.js`, `importers.js`;
     - `layout.js` (growth and doors), `placement.js`;
     - `crowd.js` (every agent behaviour, D22–D28), `evaluate.js`, `emerge.js` (the loop), `live.js` (the live view, D29);
+    - `shapes.js` (footprints and piece models, D30–D31), `edit.js` (moving pieces, D32), `measure.js` (D35);
     - `export-obj.js`, `export-dxf.js`, `export-3dm.js`.
 
     The page is `designer.html` with `js/designer/app.js`. The evaluation reuses `js/exploration.js`, `js/memory.js` and `js/explorer.js` from the simulation, which stay parity-tested against Python. The designer itself is JavaScript-only.
-  - **Tests:** Node tests in `tests/js/designer/` cover the requirements. `tests/test_designer.py` runs them, and validates the DXF with ezdxf and the 3DM with rhino3dm when those are installed.
+  - **Tests:** Node tests in `tests/js/designer/` cover the requirements (the page's views, layers, dragging and measuring are covered by browser tests). `tests/test_designer.py` runs them, and validates the DXF with ezdxf and the 3DM with rhino3dm when those are installed.

@@ -164,7 +164,7 @@ The rules are pure functions in `spatai/proximity.py`, ported to `js/proximity.j
 
 ## Exhibition designer
 
-`designer.html` (branch `claude/exhibition-designer`; spec [docs/DESIGNER.md](docs/DESIGNER.md), D1–D21) designs exhibition layouts from the behaviour of the simulated visitors.
+`designer.html` (branch `claude/exhibition-designer`; spec [docs/DESIGNER.md](docs/DESIGNER.md), D1–D35) designs exhibition layouts from the behaviour of the simulated visitors.
 
 1. **Site.** Pick a mock-up building (Long Hall, Square Loft, L-Wing, Courtyard Ring), or import a Blender or Rhino model (.obj, or .3dm through rhino3dm.js). For an import, choose the up axis and the unit; its floor becomes the site. You can move the entrance and the exit.
 2. **Program.** Sections in narrative order (optionally a *linear narrative*), and pieces: painting, screen, sculpture or installation, with width × depth × height and a priority from 1 to 5. Empty sizes are filled with defaults or seeded random values for their kind. Programs save and load as JSON.
@@ -179,6 +179,10 @@ The rules are pure functions in `spatai/proximity.py`, ported to `js/proximity.j
    - **Walk the layout:** the designer runs every agent behaviour of the simulation (D22–D29), in the evaluation and live. Visitors explore and remember with their own minds, keep personal space, set off artwork calls that staff answer, switch screens on, and are tracked moving toward, away from or around things.
 
      Live, you can add visitors and staff, pause, and run at ×1/×2/×4. Click an agent for its window: movement, run, memory, route and activity. The newest visitor's own map is drawn on the floor, and a Log tab holds the global log with filters.
+   - **Proximity, seen:** every free-standing piece shows its 1 m guard ring, following its footprint, and every screen its 2.5 m range (lit while ON). A Rules tab states each rule with what is happening under it live: pairs closer than 1 m, open calls and their phase, screens and their nearest visitor.
+   - **Edit by hand:** drag pieces (red where not allowed, amber where they block the way between doors; wall pieces slide along walls), turn them with R, type exact values in Properties, undo with Ctrl+Z, then *Evaluate this layout*.
+   - **3D models of pieces:** give a sculpture or installation an .obj or .3dm model. Its convex hull becomes the footprint for placement, the guard and keep-clear rules, the score and the exports.
+   - **Drawing tools:** Plan / Axo / 3D views (T, I, P; Z zooms to the extents), a scale bar, a north arrow and cursor coordinates. Also layers with a 1.2 m section cut, grid and endpoint snapping, and distance (D) and area (A) measurements, which export to the DXF.
 4. **Export.**
    - **.obj:** metres, Y up, grouped by layer.
    - **.3dm:** metres, Z up, meshes on layers.

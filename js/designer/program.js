@@ -35,9 +35,12 @@ export function normalizeProgram(input, { mode = 'default', seed = 1 } = {}) {
   const sectionIds = new Set(sections.map((s) => s.id));
   const seen = new Set();
   const pieces = (input.pieces ?? []).map((p, i) => {
-    const kind = KINDS[p.kind] ? p.kind : 'painting';
+    // D31: a free-standing piece can carry an imported 3D model; its size then comes from the model.
+    const model = p.model && Array.isArray(p.model.hull) && p.model.hull.length >= 3 ? p.model : null;
+    const kind = KINDS[p.kind] ? (model && KINDS[p.kind].wall ? 'installation' : p.kind) : (model ? 'installation' : 'painting');
     const k = KINDS[kind], filled = [];
     const dim = (key) => {
+      if (model) return model[key];
       const v = num(p[key]);
       if (v !== null && v > 0) return v;
       filled.push(key);
@@ -52,7 +55,7 @@ export function normalizeProgram(input, { mode = 'default', seed = 1 } = {}) {
     const known = sectionIds.has(String(p.section));
     if (!known) filled.push('section');
     const section = known ? String(p.section) : sections[0].id;
-    return { id, name: String(p.name ?? id), kind, w: dim('w'), d: dim('d'), h: dim('h'), priority, section, filled };
+    return { id, name: String(p.name ?? id), kind, w: dim('w'), d: dim('d'), h: dim('h'), priority, section, filled, model };
   });
   return { title: String(input.title ?? 'Untitled exhibition'), narrative: input.narrative !== false, sections, pieces };
 }

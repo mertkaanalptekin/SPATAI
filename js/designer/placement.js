@@ -40,7 +40,7 @@ export function galleryWalls(site, cells, gi) {
 }
 
 /** Whether the 0.5 m points of a gallery, minus the keep-clear zones of `pieces`, join all its doors. */
-function passable(pts, doorPts, pieces) {
+export function passable(pts, doorPts, pieces) {
   const free = pts.filter((q) => pieces.every((o) => footprintDistance(q, o) >= KEEP_CLEAR));
   const key = (q) => `${Math.round(q[0] * 4)},${Math.round(q[1] * 4)}`;
   const set = new Map(free.map((q) => [key(q), q]));
@@ -64,7 +64,7 @@ function passable(pts, doorPts, pieces) {
 
 const pointOn = (run, t) => (run.axis === 'v' ? [run.at, t] : [t, run.at]);
 const along = (run, p) => (run.axis === 'v' ? p[1] : p[0]);
-function distToRun(run, p) {
+export function distToRun(run, p) {
   const t = clamp(along(run, p), run.from, run.to);
   const q = pointOn(run, t);
   return hyp(p[0] - q[0], p[1] - q[1]);
@@ -180,7 +180,7 @@ export function placePieces(layout) {
         cands.sort((a, b) => b[1] - a[1]);
         for (const [q] of cands.slice(0, 80)) {
           const face = entry ? Math.atan2(entry.centre[1] - q[1], entry.centre[0] - q[0]) : 0;
-          const trial = { x: q[0], y: q[1], rot: face, w: p.w, d: p.d };
+          const trial = { x: q[0], y: q[1], rot: face, w: p.w, d: p.d, hull: p.model?.hull ?? null };
           if (passable(pts, doorPts, [...mine.filter((o) => !o.wall), trial])) { best = [q, face]; break; }
         }
         cands.length = 0;
@@ -188,7 +188,8 @@ export function placePieces(layout) {
       }
       if (!best) { unplaced.push(p.id); continue; }
       const [[x, y], face] = best;
-      const piece = { id: p.id, gallery: gi, x, y, rot: face, w: p.w, d: p.d, h: p.h, kind: p.kind, priority: p.priority, wall: false };
+      const piece = { id: p.id, gallery: gi, x, y, rot: face, w: p.w, d: p.d, h: p.h, kind: p.kind, priority: p.priority, wall: false,
+        hull: p.model?.hull ?? null, model: p.model ?? null };
       placed.push(piece); mine.push(piece);
     }
   }

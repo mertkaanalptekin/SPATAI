@@ -4,6 +4,7 @@
 import { KINDS } from './program.js';
 import { edgeKey } from './sites.js';
 import { sharedRuns } from './layout.js';
+import { footprintPolygon, polygonDistance, toPlan } from './shapes.js';
 
 export const WALL_T = 0.2;
 export const DOOR_H = 2.4;
@@ -82,6 +83,7 @@ export function pieceCorners(p) {
 
 /** Distance from point p to a piece's footprint (0 inside). */
 export function footprintDistance(p, piece) {
+  if (piece.hull) return polygonDistance(p, footprintPolygon(piece));   // D31: an imported model's footprint
   const c = Math.cos(piece.rot), s = Math.sin(piece.rot);
   const dx = p[0] - piece.x, dy = p[1] - piece.y;
   const along = dx * c + dy * s, across = -dx * s + dy * c;   // depth runs along `rot`, width across it
@@ -146,11 +148,18 @@ export function solids(layout, placement) {
     out.push({ layer: 'A-WALL', name: `Lintel ${d.id}`, ...boxMesh(rectCorners(r), DOOR_H, H) });
   }
   const names = new Map(layout.program.pieces.map((p) => [p.id, p.name]));
-  for (const p of placement.placed) {
-    const [z0, z1] = pieceHeights(p);
-    out.push({ layer: 'A-EQPM-EXHB', name: `${p.id} ${names.get(p.id)}`, ...boxMesh(pieceCorners(p), z0, z1) });
-  }
+  for (const p of placement.placed) out.push(pieceSolid(p, `${p.id} ${names.get(p.id)}`));
   return out;
+}
+
+/** One piece's solid: its imported model (D31), placed and turned like the piece, or its box. */
+export function pieceSolid(p, name = p.id) {
+  if (p.model) {
+    const vertices = p.model.positions.map(([u, v, z]) => [...toPlan(p, [u, v]), z]);
+    return { layer: 'A-EQPM-EXHB', name, vertices, faces: p.model.triangles };
+  }
+  const [z0, z1] = pieceHeights(p);
+  return { layer: 'A-EQPM-EXHB', name, ...boxMesh(pieceCorners(p), z0, z1) };
 }
 
 /** Gallery label points: the cell of the gallery nearest the mean of its cells. */

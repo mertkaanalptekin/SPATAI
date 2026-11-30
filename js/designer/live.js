@@ -3,7 +3,8 @@
 
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { Crowd } from './crowd.js';
+import { Crowd, SCREEN_RADIUS, footprintDistance } from './crowd.js';
+import { footprintPolygon, offsetOutline } from './shapes.js';
 import { PREP_STYLE, PREPOSITIONS, describe } from '../movement.js';
 import { PERSONAL_SPACE_M } from '../proximity.js';
 import { PHASE_LABEL } from '../explorer.js';
@@ -17,7 +18,8 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const P = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
 
 export class LiveView {
-  constructor({ scene, layout, placement, pieceMeshes, visitors = 10, windowsEl, seed = 7 }) {
+  constructor({ scene, layout, placement, pieceMeshes, screenRings = new Map(), visitors = 10, windowsEl, seed = 7 }) {
+    this.screenRings = screenRings;   // D34: the screens' 2.5 m ranges, lit while ON
     this.scene = scene;
     this.layout = layout;
     this.placement = placement;
@@ -31,6 +33,7 @@ export class LiveView {
     this.paused = false;
     this.conesForAll = false;
     this.linesForAll = false;
+    this.spaceForAll = false;      // D34: personal-space rings for every agent, not only stopped ones
     this.wins = [];                // [{ id, el, shown }]
     this.pickables = [];
     this.pieceName = new Map(layout.program.pieces.map((p) => [p.id, p.name]));
@@ -61,6 +64,7 @@ export class LiveView {
     for (const w of this.wins) w.el.remove();
     this.wins = [];
     for (const [id, m] of this.pieceMeshes) if (m.material.userData.base !== undefined) m.material.emissive.setHex(m.material.userData.base);
+    for (const r of this.screenRings.values()) { r.material.opacity = 0.35; r.material.color.setHex(0x7fb6ff); }
   }
 
   // --- simulation ----------------------------------------------------------------------------
@@ -115,7 +119,9 @@ export class LiveView {
       o.cone.visible = a.role === 'visitor' && (this.conesForAll || open.has(a.id));
       o.cone.position.copy(P(a.pos[0], a.pos[1], 0.05));
       o.cone.rotation.set(-Math.PI / 2, 0, a.gaze);
-      o.ring.visible = !!a.stopFor;
+      o.ring.visible = !!a.stopFor || this.spaceForAll;
+      o.ring.material.color.setHex(a.stopFor ? 0xffb547 : 0x8592a3);
+      o.ring.material.opacity = a.stopFor ? 0.85 : 0.35;
       o.ring.position.copy(P(a.pos[0], a.pos[1], 0.04));
       // label: the agent, and its primary movement relation (M10)
       const rel = c.tracker.primaryOf(a.id);
@@ -129,6 +135,8 @@ export class LiveView {
       if (!m) continue;
       if (m.material.userData.base === undefined) m.material.userData.base = m.material.emissive.getHex();
       m.material.emissive.setHex(s.on ? 0x2f8f6a : m.material.userData.base);
+      const ring = this.screenRings.get(s.id);
+      if (ring) { ring.material.opacity = s.on ? 0.95 : 0.35; ring.material.color.setHex(s.on ? 0x4fe0a8 : 0x7fb6ff); }
     }
     this.drawMovementLines(open);
     this.drawGuard();
@@ -168,11 +176,10 @@ export class LiveView {
     for (const [vid, call] of c.guard.calls) {
       const v = c.byId.get(vid), s = call.staff && c.byId.get(call.staff), p = this.pieceById.get(call.artwork);
       if (v && s) { const a = P(v.pos[0], v.pos[1], 0.12), b = P(s.pos[0], s.pos[1], 0.12); d.push(a.x, a.y, a.z, b.x, b.y, b.z); }
-      if (p) {
-        const r = Math.hypot(p.w, p.d) / 2 + 1;
-        for (let i = 0; i < 32; i++) {
-          const t0 = (i / 32) * 2 * Math.PI, t1 = ((i + 1) / 32) * 2 * Math.PI;
-          const q0 = P(p.x + r * Math.cos(t0), p.y + r * Math.sin(t0), 0.06), q1 = P(p.x + r * Math.cos(t1), p.y + r * Math.sin(t1), 0.06);
+      if (p) {   // D34: the breached guard ring, 1 m outside the piece's footprint
+        const ring = offsetOutline(footprintPolygon(p), 1);
+        for (let i = 0; i < ring.length; i++) {
+          const q0 = P(...ring[i], 0.06), q1 = P(...ring[(i + 1) % ring.length], 0.06);
           rings.push(q0.x, q0.y, q0.z, q1.x, q1.y, q1.z);
         }
       }
@@ -255,7 +262,7 @@ export class LiveView {
     el.setAttribute('aria-label', `${id} window`);
     el.innerHTML = `<header class="win-head"><span class="chip visitor" data-f="role"></span><b>${esc(id)}</b><span class="win-sub" data-f="sub"></span>
       <button class="x" data-win-close="${esc(id)}" title="Close (Esc)" aria-label="Close">×</button></header>
-      <div class="win-move" data-f="move"></div><div class="win-explore" data-f="explore"></div>
+      <div class="win-prox" data-f="prox"></div><div class="win-move" data-f="move"></div><div class="win-explore" data-f="explore"></div>
       <div class="win-cap">Activity</div><ol class="act" data-act></ol>`;
     this.windowsEl.append(el);
     w = { id, el, shown: 0 };
@@ -278,6 +285,7 @@ export class LiveView {
     const call = [...c.guard.calls].find(([vid, x]) => vid === a.id || x.staff === a.id);
     f.sub = `${esc(c.galleryName.get(a.room) ?? (a.away ? 'away' : '—'))}${a.gone ? ' · left' : a.away ? ' · away until the next visit' : ''}${a.stopFor ? ` · ⏸ stopped for ${esc(a.stopFor.id)}` : ''}${
       a.mode === 'duty' ? ' · on call' : a.mode === 'step' ? ' · stepping back' : a.mode === 'aside' ? ' · giving way' : ''}`;
+    f.prox = this.proximityLine(a);
     const rels = [...c.tracker.relationsOf(a.id)].sort((x, y) => PREPOSITIONS.indexOf(x.preposition) - PREPOSITIONS.indexOf(y.preposition) || x.distance - y.distance);
     f.move = rels.length ? rels.slice(0, 6).map((r) => `<span class="mv-chip ${r.preposition}" title="${esc(describe(a.id, { ...r, entity: this.pieceName.get(r.entity) ?? r.entity }))}">${PREP_STYLE[r.preposition].glyph} ${esc(this.pieceName.get(r.entity) ?? r.entity)}</span>`).join('')
       : '<span class="rel">no movement relation right now</span>';
@@ -302,6 +310,31 @@ export class LiveView {
     }
     while (ol.children.length > 80) ol.lastChild.remove();
     w.shown = list.length;
+  }
+
+  /** D34: how close the agent is to the nearest agent, footprint and screen, against the rules. */
+  proximityLine(a) {
+    const c = this.crowd;
+    if (!c.active(a)) return '';
+    let na = null;
+    for (const o of c.agents) {
+      if (o === a || !c.active(o)) continue;
+      const d = Math.hypot(o.pos[0] - a.pos[0], o.pos[1] - a.pos[1]);
+      if (!na || d < na.d) na = { id: o.id, d };
+    }
+    let np = null;
+    for (const p of this.placement.placed) {
+      if (p.wall) continue;
+      const d = footprintDistance(a.pos, p);
+      if (!np || d < np.d) np = { id: p.id, d };
+    }
+    const sc = c.screens.map((s) => ({ s, d: Math.hypot(s.piece.x - a.pos[0], s.piece.y - a.pos[1]) })).sort((x, y) => x.d - y.d)[0];
+    const bit = (txt, d, lim) => `<span class="${d < lim ? 'warn' : ''}">${txt} <b>${d.toFixed(2)} m</b></span>`;
+    const parts = [];
+    if (na) parts.push(bit(`nearest agent ${esc(na.id)}`, na.d, PERSONAL_SPACE_M));
+    if (np && a.role === 'visitor') parts.push(bit(`${esc(this.pieceName.get(np.id) ?? np.id)} footprint`, np.d, 1));
+    if (sc && a.role === 'visitor') parts.push(`<span class="${sc.d <= SCREEN_RADIUS ? 'ok' : ''}">${esc(this.pieceName.get(sc.s.id) ?? sc.s.id)} <b>${sc.d.toFixed(1)} m</b>${sc.s.on ? ' (on)' : ''}</span>`);
+    return parts.join(' · ');
   }
 
   /** Called a few times a second: windows, the map overlay. */
