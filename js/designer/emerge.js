@@ -23,7 +23,7 @@ export function layoutAndPlace(site, program, galleries, cells, { seed = 1, gest
     layout = buildLayout(site, program, gals, cells);
     placement = placePieces(layout);
   }
-  ({ freeWalls: layout.freeWalls, placement } = wallGestures(layout, placement, gestures));   // D36: angled and curved walls
+  ({ freeWalls: layout.freeWalls, placement, smooth: layout.smooth } = wallGestures(layout, placement, gestures));   // D36: angled and curved walls
   return { layout, placement, cells, galleries: gals };
 }
 

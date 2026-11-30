@@ -27,6 +27,16 @@ export function simWalls(layout) {
     const k0 = Math.floor(j / SUB) * site.nx + Math.floor(i / SUB);
     room[j * nx + i] = site.mask[k0] && cells[k0] >= 0 ? galleries[cells[k0]].id : null;
   }
+  // D39: around a straightened step wall, each 0.5 m cell belongs to the gallery on its side of the new wall
+  for (const z of layout.smooth ?? []) {
+    const zone = new Set(z.cells), [[x0, y0], [x1, y1]] = z.line;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      if (!zone.has(Math.floor(j / SUB) * site.nx + Math.floor(i / SUB))) continue;
+      const cx = (i + 0.5) / SUB, cy = (j + 0.5) / SUB;
+      const side = Math.sign((x1 - x0) * (cy - y0) - (y1 - y0) * (cx - x0));
+      room[j * nx + i] = galleries[side === z.sideA ? z.a : z.b].id;
+    }
+  }
   const blockE = new Uint8Array(nx * ny), blockN = new Uint8Array(nx * ny), doorEdges = new Map();
   const doorAt = (axis, at, t) => doors.find((d) => d.axis === axis && Math.abs(d.at - at) < 1e-9 && t > d.from && t < d.to && d.a >= 0);
   const layoutCell = (i, j) => Math.floor(j / SUB) * site.nx + Math.floor(i / SUB);

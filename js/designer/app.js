@@ -313,13 +313,29 @@ function renderLayout() {
   const L = state.layout;
   if (!L) { updateHeat(); renderStatus(); renderProps(); return; }
   const sectionIdx = new Map(state.program.sections.map((s, i) => [s.id, i]));
+  const zoneOf = new Map();   // D39: cells cut by a straightened wall
+  for (const z of L.smooth ?? []) for (const k of z.cells) zoneOf.set(k, z);
+  const floorMats = [];
   for (const g of L.galleries) {
     const ci = sectionIdx.get(g.section);
     const color = ci < SECTION_COLORS.length ? SECTION_COLORS[ci] : OTHER_COLOR;
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: g.dedicated ? 0.3 : 0.17, depthWrite: false });
-    for (const r of maskRects(L.site.nx, L.site.ny, (k) => L.cells[k] === g.index)) groups.floors.add(rectMesh(r, 0.01, mat));
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: g.dedicated ? 0.3 : 0.17, depthWrite: false, side: THREE.DoubleSide });
+    floorMats[g.index] = mat;
+    for (const r of maskRects(L.site.nx, L.site.ny, (k) => L.cells[k] === g.index && !zoneOf.has(k))) groups.floors.add(rectMesh(r, 0.01, mat));
     const [x, y] = galleryLabelPoint(L, g.index);
     groups.labels.add(label(`gal ly-labels${g.dedicated ? ' ded' : ''}`, `${esc(g.id)} ${esc(g.name)}<small>${esc(g.sectionName)} · ${g.area} m²</small>`, P(x, y, 0.2)));
+  }
+  // D39: each cell by a straightened wall is split along it, each part coloured as the gallery on its side
+  for (const [k, z] of zoneOf) {
+    const i = k % L.site.nx, j = Math.floor(k / L.site.nx), sq = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+    const [[x0, y0], [x1, y1]] = z.line, f = ([x, y]) => (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0);
+    for (const [gi, sign] of [[z.a, z.sideA], [z.b, -z.sideA]]) {
+      const poly = clipHalf(sq, (p) => sign * f(p));
+      if (poly.length < 3) continue;
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(poly.map(([x, y]) => new THREE.Vector2(x, y)))), floorMats[gi]);
+      m.rotation.x = -Math.PI / 2; m.position.y = 0.01;
+      groups.floors.add(m);
+    }
   }
   for (const sol of solids({ ...L, freeWalls: [] }, { placed: [] })) {
     if (sol.layer !== 'A-WALL') continue;
@@ -359,9 +375,20 @@ function renderLayout() {
   renderProps();
 }
 
+/** The part of a convex polygon where f(p) >= 0 (one Sutherland-Hodgman pass). */
+function clipHalf(poly, f) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);
+    if (fa >= 0) out.push(a);
+    if ((fa >= 0) !== (fb >= 0)) { const t = fa / (fa - fb); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return out;
+}
+
 // D36: free walls (angled, curved, drawn): their own meshes, so they can be picked and edited
 const wallObjs = new Map(), wallPickables = [];
-const FREE_COLOR = { rotunda: 0xc9b99a, splay: 0xb4bfcc, chamfer: 0xa8b3c1, drawn: 0xd0c4ad };
+const FREE_COLOR = { straight: 0x9aa5b4, rotunda: 0xc9b99a, splay: 0xb4bfcc, chamfer: 0xa8b3c1, drawn: 0xd0c4ad };
 function addWallObjs(w) {
   const m = new THREE.Mesh(solidGeometry(freeWallMesh(w)), new THREE.MeshStandardMaterial({ color: FREE_COLOR[w.kind] ?? 0xb4bfcc, roughness: 0.8, transparent: true, opacity: 0.92 }));
   m.material.userData.own = 0x000000;
@@ -523,9 +550,9 @@ function quickLayout() {
 
 /** " with 2 curved, 9 splayed and 10 chamfer walls" */
 function wallSummary() {
-  const n = { rotunda: 0, splay: 0, chamfer: 0, drawn: 0 };
+  const n = { straight: 0, rotunda: 0, splay: 0, chamfer: 0, drawn: 0 };
   for (const w of state.layout?.freeWalls ?? []) n[w.kind]++;
-  const parts = [n.rotunda && `${n.rotunda} curved`, n.splay && `${n.splay} splayed`, n.chamfer && `${n.chamfer} chamfer`, n.drawn && `${n.drawn} drawn`].filter(Boolean);
+  const parts = [n.straight && `${n.straight} straightened`, n.rotunda && `${n.rotunda} curved`, n.splay && `${n.splay} splayed`, n.chamfer && `${n.chamfer} chamfer`, n.drawn && `${n.drawn} drawn`].filter(Boolean);
   return parts.length ? ` with ${parts.join(', ')} wall${parts.length > 1 || Object.values(n).reduce((a, b) => a + b) > 1 ? 's' : ''} off the grid` : '';
 }
 
@@ -563,7 +590,7 @@ function emergeLayout() {
     else if (m.type === 'done') {
       state.busy = false; bar.hidden = true;
       const b = m.best;
-      state.layout = { site: s, program: state.program, cells: Int16Array.from(b.cells), doors: b.doors, missing: b.missing, galleries: b.galleries, freeWalls: b.freeWalls ?? [] };
+      state.layout = { site: s, program: state.program, cells: Int16Array.from(b.cells), doors: b.doors, missing: b.missing, galleries: b.galleries, freeWalls: b.freeWalls ?? [], smooth: b.smooth ?? [] };
       state.placement = b.placement;
       newLayout();
       state.result = b.result;
@@ -616,7 +643,7 @@ function evaluateLayout() {
     }
   };
   worker.postMessage({ type: 'evaluate', site: { name: s.name, nx: s.nx, ny: s.ny, mask: Array.from(s.mask), height: s.height, entrance: s.entrance, exit: s.exit, cuts: [...s.cuts], source: s.source },
-    program: state.program, layout: { cells: Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries, freeWalls: L.freeWalls ?? [] },
+    program: state.program, layout: { cells: Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries, freeWalls: L.freeWalls ?? [], smooth: L.smooth ?? [] },
     placement: state.placement, opts: { visitors, seed } });
 }
 
@@ -1107,6 +1134,7 @@ function commitPiece(piece, what) {
 /** D36-D37: apply a changed (or new) free wall if allowed; null `w.pts` with `remove` deletes it. */
 function commitWall(w, what, { remove = false } = {}) {
   if (state.walk) { flash('Stop the walk to edit walls.'); return null; }
+  if (w.kind === 'straight') { flash(STRAIGHT_NOTE); renderProps(); return null; }
   const L = state.layout;
   if (remove) {
     pushUndo();
@@ -1127,6 +1155,7 @@ function commitWall(w, what, { remove = false } = {}) {
   renderProps(); updateGizmo();
   return issues;
 }
+const STRAIGHT_NOTE = 'This wall replaces a stepped (zigzag) wall between two galleries. It follows the galleries: switch off “Straighten zigzags” (Emerge tab) and lay out again to step it back.';
 const WALL_ISSUE = {
   outside: 'leaves the floor of the site',
   overlap: 'runs through a piece',
@@ -1173,7 +1202,7 @@ function renderWallProps(w) {
     <span>Length</span><span class="ro">${polylineLength(w.pts).toFixed(2)} m · ${w.pts.length} points${w.kind === 'rotunda' ? ' · curved' : ''}</span>
   </div>
   <div class="props-issues">${issues.length ? issues.map((i) => `<span class="${BLOCKING.includes(i) ? 'no' : 'warn'}">⚠ ${esc(WALL_ISSUE[i])}</span>`).join('') : '<span class="ok">✓ allowed here</span>'}</div>
-  <div class="btns"><button data-prop="rot-">⟲ 15°</button><button data-prop="rot+">⟳ 15°</button><button data-prop="wall-del">Delete wall</button></div>`;
+  ${w.kind === 'straight' ? `<p class="rule-text">${esc(STRAIGHT_NOTE)}</p>` : '<div class="btns"><button data-prop="rot-">⟲ 15°</button><button data-prop="rot+">⟳ 15°</button><button data-prop="wall-del">Delete wall</button></div>'}`;
 }
 
 function renderProps() {
@@ -1476,7 +1505,7 @@ function updateGizmo(force = true) {
   if (!force && key === gizmoKey) return;
   gizmoKey = key;
   clear(gizmo); gizmoPick.length = 0;
-  if (!info || state.walk || state.mode === 'select' || state.tool) return;
+  if (!info || state.walk || state.mode === 'select' || state.tool || info.obj.kind === 'straight') return;
   const k = 1 / state.ppm;   // metres per pixel
   gizmo.position.copy(P(info.c[0], info.c[1], 0.09));
   const flat = (pts, color, opacity = 0.95, data = null) => {   // pts in pixels, relative to the centre
@@ -1546,6 +1575,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const info = selectionInfo(), g = groundAt(e);
   if (!info || !g) return;
   if (state.mode === 'rotate' && info.wallPiece) { flash('Wall pieces face into their gallery; move them along a wall instead.'); return; }
+  if (info.obj.kind === 'straight') { flash(STRAIGHT_NOTE); return; }
   state.drag = { type: info.type, id: info.id, op: state.mode, axis, g0: g, c: info.c, base: structuredClone(info.obj),
     off: [info.c[0] - g[0], info.c[1] - g[1]], piece: null, wall: null, issues: [] };
   controls.enabled = false;
@@ -1777,7 +1807,7 @@ window.designer = {
   export3dm: async () => export3dm(state.layout, state.placement, await loadRhino()),
   walk: () => state.walk, crowd: () => state.walk?.crowd, makeSite, pieceIssues: (p) => pieceIssues(state.layout, state.placement, p),
   galleryAt: (x, y) => galleryAt(state.layout, [x, y]), cam: () => cam,
-  wallIssues: (w) => wallIssues(state.layout, state.placement, w), setMode,
+  wallIssues: (w) => wallIssues(state.layout, state.placement, w), setMode, selectWall,
   layerSize: (k) => groups[k].children.length, layerVisible: (k) => groups[k].visible, clipping: () => renderer.clippingPlanes.length,
   /** Screen pixel of plan point (x, y) at height h, e.g. to click it from a test. */
   screenOf(x, y, h = 0) {

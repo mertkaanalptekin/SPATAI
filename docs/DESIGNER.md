@@ -239,7 +239,7 @@ The designer works like the CAD and modelling programs that architects and inter
 
   Click to add points (snapped as in D33). Double-click or Enter finishes, Backspace removes the last point, and Esc cancels, then leaves the tool. Measurements stay until cleared, undo like edits, and export to the DXF on A-ANNO-DIMS.
 
-## Walls off the grid, move/rotate/scale, visits (D36–D38)
+## Walls off the grid, move/rotate/scale, visits (D36–D39)
 
 - **D36. Walls off the grid.** Galleries still grow on the 1 m grid (D9–D10), but walls need not follow it. A *free wall* is a polyline (straight, angled or curved) with a thickness and a height, laid over the grid. After placement, Emerge adds three gestures, each an option in the Emerge tab:
   - **Rotunda:** a curved wall around the central (priority 4+) free-standing piece of a dedicated gallery.
@@ -281,6 +281,16 @@ The designer works like the CAD and modelling programs that architects and inter
   - **Speed:** ×1, ×2, ×4, ×8 or ×16.
 
   The evaluation (D15) is unchanged: two visits, 120 s apart, no new arrivals.
+- **D39. Zigzag walls straightened.** Where two grid-grown galleries meet on a slant, their shared wall zigzags in steps. Before the other gestures (D36), each stepped wall between two galleries is straightened where it can be (an option, *Straighten zigzags*, on by default):
+  - **Zigzags:** 3 or more steps going one way in x and one way in y, with 2 or more jogs of 2 m or less, become one straight wall from the first corner to the last. The longest such run is taken first.
+  - **Single jogs:** a step of 2 m or less between two walls running the same way becomes a short angled ramp, from 1–2 m before the step to 1–2 m after it. The long walls stay straight.
+  - **Kept only when:**
+    - the new wall stays within 1 m of the steps, inside the two galleries, clear of free-standing pieces' keep-clear zones (wall pieces: 0.4 m), at least 0.8 m from doors, and clear of other free walls;
+    - no door is on the steps and no wall piece hangs on them;
+    - every piece stays on its own gallery's side;
+    - visitors can still reach everything (D36).
+
+  The steps' grid walls are removed everywhere: the 3D view, the exports (A-WALL), the DXF gallery outlines (A-AREA), and the walls pieces can hang on (D32). For the crowd, each 0.5 m cell next to the new wall belongs to the gallery on its side of it. The floor colours are split along it. A straightened wall follows its galleries and cannot be moved by hand; switch the option off and lay out again to bring the steps back.
 
 ## Export (D18–D20)
 
@@ -312,7 +322,7 @@ The designer works like the CAD and modelling programs that architects and inter
     - `program.js`, `sites.js`, `importers.js`;
     - `layout.js` (growth and doors), `placement.js`;
     - `crowd.js` (every agent behaviour, D22–D28), `evaluate.js`, `emerge.js` (the loop), `live.js` (the live view, D29);
-    - `shapes.js` (footprints and piece models, D30–D31), `edit.js` (moving pieces, D32), `measure.js` (D35), `freewalls.js` (walls off the grid, D36);
+    - `shapes.js` (footprints and piece models, D30–D31), `edit.js` (moving pieces, D32), `measure.js` (D35), `freewalls.js` (walls off the grid, D36, D39);
     - `export-obj.js`, `export-dxf.js`, `export-3dm.js`.
 
     The page is `designer.html` with `js/designer/app.js`. The evaluation reuses `js/exploration.js`, `js/memory.js` and `js/explorer.js` from the simulation, which stay parity-tested against Python. The designer itself is JavaScript-only.

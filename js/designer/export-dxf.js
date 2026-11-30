@@ -3,7 +3,7 @@
 import { galleryLabelPoint, narrativeRoute, siteOutline, wallPieces, wallRect } from './geometry.js';
 import { footprintPolygon, wallOutline } from './shapes.js';
 import { summary } from './measure.js';
-import { entryDoor, galleryWalls } from './placement.js';
+import { entryDoor, galleryWalls, removedEdges } from './placement.js';
 
 export const LAYERS = [
   ['A-WALL', 7, 'Walls'],
@@ -100,7 +100,7 @@ export function exportDXF(layout, placement, { measures = [] } = {}) {
   }
   // Gallery boundaries and names
   for (const g of layout.galleries) {
-    for (const r of galleryWalls(site, layout.cells, g.index)) {
+    for (const r of galleryWalls(site, layout.cells, g.index, removedEdges(layout))) {
       d.line('A-AREA', r.axis === 'v' ? [r.at, r.from] : [r.from, r.at], r.axis === 'v' ? [r.at, r.to] : [r.to, r.at]);
     }
     const [x, y] = galleryLabelPoint(layout, g.index);

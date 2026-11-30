@@ -11,7 +11,7 @@ self.onmessage = (e) => {
   try {
     if (e.data.type === 'evaluate') {   // D32: score the layout as the user edited it
       const L = e.data.layout;
-      const layout = { site, program, cells: Int16Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries, freeWalls: L.freeWalls ?? [] };
+      const layout = { site, program, cells: Int16Array.from(L.cells), doors: L.doors, missing: L.missing, galleries: L.galleries, freeWalls: L.freeWalls ?? [], smooth: L.smooth ?? [] };
       const placement = e.data.placement;
       const evaluation = evaluate(layout, placement, { ...opts, onProgress: (f) => self.postMessage({ type: 'progress', f }) });
       const result = score(layout, placement, evaluation);
@@ -39,6 +39,7 @@ export function pack(best) {
     doors: layout.doors,
     missing: layout.missing,
     freeWalls: layout.freeWalls ?? [],
+    smooth: layout.smooth ?? [],
     placement,
     result,
     evaluation: {

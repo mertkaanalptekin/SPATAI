@@ -11,8 +11,13 @@ const WALL_GAP = 0.6;        // metres kept clear beside doors and between wall 
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const hyp = (x, y) => Math.sqrt(x * x + y * y);
 
-/** The straight wall runs around gallery gi, with the inward normal: { axis, at, from, to, normal }. */
-export function galleryWalls(site, cells, gi) {
+/** D39: unit wall edges replaced by straightened walls, as keys `${axis}${at}:${s}`. */
+export function removedEdges(layout) {
+  return new Set((layout?.smooth ?? []).flatMap((z) => z.edges.map((e) => `${e.axis}${e.at}:${e.s}`)));
+}
+
+/** The straight wall runs around gallery gi, with the inward normal: { axis, at, from, to, normal }. `removed` (D39) are left out. */
+export function galleryWalls(site, cells, gi, removed = null) {
   const { nx } = site, groups = new Map();
   const add = (axis, at, s, normal) => {
     const key = `${axis}${at}${normal}`;
@@ -26,7 +31,7 @@ export function galleryWalls(site, cells, gi) {
     for (const [ii, jj, axis, at, s, normal] of sides) {
       const m = ii >= 0 && jj >= 0 && ii < nx && jj < site.ny ? jj * nx + ii : -1;
       const same = m >= 0 && site.mask[m] && cells[m] === gi && !site.cuts.has(edgeKey(k, m));
-      if (!same) add(axis, at, s, normal);
+      if (!same && !removed?.has(`${axis}${at}:${s}`)) add(axis, at, s, normal);
     }
   }
   const runs = [];

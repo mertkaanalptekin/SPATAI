@@ -14,7 +14,9 @@ export const EYE = 1.55;          // centre height of pictures and screens
 export function wallLines(layout) {
   const { site, cells } = layout, { nx, ny } = site;
   const groups = new Map();
+  const removed = new Set((layout.smooth ?? []).flatMap((z) => z.edges.map((e) => `${e.axis}${e.at}:${e.s}`)));   // D39
   const add = (axis, at, s, outer) => {
+    if (removed.has(`${axis}${at}:${s}`)) return;
     const key = `${axis}${at}`;
     if (!groups.has(key)) groups.set(key, new Map());
     groups.get(key).set(s, (groups.get(key).get(s) ?? false) || outer);

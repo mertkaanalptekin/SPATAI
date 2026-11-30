@@ -1,7 +1,7 @@
 // Moving and turning pieces by hand (docs/DESIGNER.md D32). Pure functions: no three.js, no DOM.
 
 import { KINDS } from './program.js';
-import { distToRun, galleryWalls, passable } from './placement.js';
+import { distToRun, galleryWalls, passable, removedEdges } from './placement.js';
 import { footprintPolygon, pointInPolygon, segmentSegmentDistance } from './shapes.js';
 
 const WALL_CLEAR = 0.1;     // a free-standing piece keeps this far inside its gallery's walls
@@ -30,7 +30,7 @@ export function snapToWall(layout, piece, [x, y]) {
   const gi = galleryAt(layout, [x, y]);
   if (gi < 0) return null;
   let best = null;
-  for (const run of galleryWalls(layout.site, layout.cells, gi)) {
+  for (const run of galleryWalls(layout.site, layout.cells, gi, removedEdges(layout))) {
     const half = piece.w / 2 + 0.3;
     if (run.to - run.from < 2 * half) continue;
     const t = Math.max(run.from + half, Math.min(run.to - half, run.axis === 'v' ? y : x));
@@ -64,7 +64,7 @@ export function pieceIssues(layout, placement, piece) {
   const poly = footprintPolygon(piece);
   if (gi < 0) return ['outside'];
   if (!KINDS[piece.kind]?.wall) {
-    const runs = galleryWalls(layout.site, layout.cells, gi);
+    const runs = galleryWalls(layout.site, layout.cells, gi, removedEdges(layout));
     const samples = [];
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i], b = poly[(i + 1) % poly.length];

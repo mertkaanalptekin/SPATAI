@@ -357,7 +357,7 @@ test('D36 gestures: curved, angled and chamfered walls that keep every way open'
   const site = mockSites()[0];
   const { layout, placement } = placedOn(site);
   const kinds = new Set(layout.freeWalls.map((w) => w.kind));
-  assert.deepEqual([...kinds].sort(), ['chamfer', 'rotunda', 'splay']);
+  assert.deepEqual([...kinds].sort(), ['chamfer', 'rotunda', 'splay', 'straight']);
   assert.ok(reachable(layout, placement), 'visitors reach every gallery, the exit and every piece');
   // a rotunda wraps its piece: every point of it is the same distance from the piece
   const rot = layout.freeWalls.filter((w) => w.kind === 'rotunda');
@@ -365,14 +365,14 @@ test('D36 gestures: curved, angled and chamfered walls that keep every way open'
   const r0 = Math.hypot(rot[0].pts[0][0] - p.x, rot[0].pts[0][1] - p.y);
   for (const w of rot) for (const q of w.pts) assert.ok(Math.abs(Math.hypot(q[0] - p.x, q[1] - p.y) - r0) < 1e-6);
   // splays and chamfers are at 45°
-  for (const w of layout.freeWalls.filter((x) => x.kind !== 'rotunda')) {
+  for (const w of layout.freeWalls.filter((x) => x.kind === 'splay' || x.kind === 'chamfer')) {
     const [a, b] = w.pts, ang = Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) % (Math.PI / 2);
     assert.ok(Math.abs(ang - Math.PI / 4) < 1e-9, `${w.id} is at 45°`);
   }
   // none goes through a piece
   for (const w of layout.freeWalls) assert.ok(!wallIssues(layout, placement, w).includes('overlap'), w.id);
   // gestures can be switched off
-  assert.equal(placedOn(site, { gestures: { rotunda: false, splay: false, chamfer: false } }).layout.freeWalls.length, 0);
+  assert.equal(placedOn(site, { gestures: { straighten: false, rotunda: false, splay: false, chamfer: false } }).layout.freeWalls.length, 0);
 });
 
 test('D36 free walls block walking and sight, and export', () => {
@@ -439,4 +439,39 @@ test('D38 visits and arrivals: visitors keep coming back, memory fades and is fo
   // the evaluation is unchanged: two visits, no flow
   const ev = run({ visits: 2, revisitGap: 120 }, 400);
   assert.equal(ev.toSpawn, 6);
+});
+
+test('D39 zigzag walls straightened: fewer steps, same reachability, re-sided cells', () => {
+  const site = mockSites()[1];
+  const on = placedOn(site, { gestures: { straighten: true } }), off = placedOn(site, { gestures: {} });
+  const straight = on.layout.freeWalls.filter((w) => w.kind === 'straight');
+  assert.ok(straight.length >= 3, `zigzags straightened (${straight.length})`);
+  assert.equal(on.layout.smooth.length, straight.length);
+  assert.ok(reachable(on.layout, on.placement));
+  // the stepped wall pieces are gone; the remaining grid walls are shorter
+  const len = (L) => wallPieces(L).reduce((a, w) => a + (w.to - w.from), 0);
+  const removed = on.layout.smooth.reduce((a, z) => a + z.edges.length, 0);
+  assert.ok(Math.abs(len(off.layout) - len(on.layout) - removed) < 1e-9, 'exactly the step edges are removed');
+  // each new wall is not axis-aligned, and joins two grid vertices
+  for (const w of straight) {
+    const [a, b] = w.pts;
+    assert.ok(a[0] !== b[0] && a[1] !== b[1], `${w.id} is angled`);
+    assert.ok([...a, ...b].every((v) => Number.isInteger(v)));
+  }
+  // cells by a straightened wall belong to the gallery on their side of it
+  const walls = simWalls(on.layout), z = on.layout.smooth[0], [[x0, y0], [x1, y1]] = z.line;
+  let checked = 0;
+  for (let k = 0; k < walls.room.length; k++) {
+    const [cx, cy] = walls.centre(k), cell = Math.floor(cy) * site.nx + Math.floor(cx);
+    if (!z.cells.includes(cell)) continue;
+    const side = Math.sign((x1 - x0) * (cy - y0) - (y1 - y0) * (cx - x0));
+    assert.equal(walls.room[k], on.layout.galleries[side === z.sideA ? z.a : z.b].id);
+    checked++;
+  }
+  assert.ok(checked > 0);
+  // the evaluation runs with them; nobody is trapped
+  const ev = evaluate(on.layout, on.placement, { visitors: 3, seed: 2 });
+  assert.equal(ev.trapped, 0);
+  // the DXF gallery outlines follow the new walls
+  assert.ok((exportDXF(on.layout, on.placement).match(/\nA-AREA\n/g) ?? []).length < (exportDXF(off.layout, off.placement).match(/\nA-AREA\n/g) ?? []).length + 1);
 });
