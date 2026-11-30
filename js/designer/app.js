@@ -14,7 +14,8 @@ import { solids, galleryLabelPoint, narrativeRoute } from './geometry.js';
 import { exportOBJ } from './export-obj.js';
 import { exportDXF, LAYERS } from './export-dxf.js';
 import { export3dm } from './export-3dm.js';
-import { Walk } from './walk.js';
+import { layoutAndPlace } from './emerge.js';
+import { LiveView, LOG_CATEGORY } from './live.js';
 
 const RHINO_URL = 'https://cdn.jsdelivr.net/npm/rhino3dm@8.17.0/rhino3dm.module.min.js';
 const SECTION_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];   // dataviz categorical, dark steps, fixed order
@@ -66,8 +67,8 @@ sun.shadow.mapSize.set(2048, 2048);
 scene.add(sun, sun.target);
 
 const P = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
-const siteGroup = new THREE.Group(), layoutGroup = new THREE.Group(), walkGroup = new THREE.Group();
-scene.add(siteGroup, layoutGroup, walkGroup);
+const siteGroup = new THREE.Group(), layoutGroup = new THREE.Group();
+scene.add(siteGroup, layoutGroup);
 const pickables = [];
 
 function clear(group) {
@@ -315,9 +316,11 @@ function stale(msg) {
 function quickLayout() {
   normalize();
   const gals = galleriesFor(state.program);
-  const cells = grow(state.site, gals, { seed: Number(input('seed').value) || 1, narrative: state.program.narrative });
-  state.layout = buildLayout(state.site, state.program, gals, cells);
-  state.placement = placePieces(state.layout);
+  const seed = Number(input('seed').value) || 1;
+  const cells = grow(state.site, gals, { seed, narrative: state.program.narrative });
+  const lp = layoutAndPlace(state.site, state.program, gals, cells, { seed });
+  state.layout = lp.layout;
+  state.placement = lp.placement;
   state.result = null; state.evaluation = null; state.history = null;
   out('emerge-msg').innerHTML = `<span class="ok">Laid out ${state.layout.galleries.length} galleries without evaluation.</span>${warnings()}`;
   out('score').innerHTML = '';
@@ -403,41 +406,58 @@ function renderStatus() {
   const parts = [`${state.site.name}`, `${state.program.pieces.length} pieces in ${state.program.sections.length} sections${state.program.narrative ? ' (linear narrative)' : ''}`];
   if (L) parts.push(`${L.galleries.length} galleries, ${L.doors.length} doors`);
   if (state.result) parts.push(`score ${state.result.total.toFixed(1)}`);
+  if (state.walk) {
+    const s = state.walk.crowd.summary();
+    parts.push(`${s.visitors} visitors · ${s.staff} staff · ${s.stopped} stopped · ${s.calls} artwork call${s.calls === 1 ? '' : 's'} · ${s.screensOn}/${s.screens} screens on · ${s.exploring} exploring, ${s.onRoute} on a route${state.walk.paused ? ' · paused' : ''}`);
+  }
   out('status').innerHTML = parts.map(esc).join('<span class="sep">·</span>');
   out('export-hint').textContent = L ? `Exports the ${L.galleries.length} galleries of the current layout, with walls ${state.site.height.toFixed(1)} m high.` : 'Emerge or lay out galleries first.';
 }
 
-// D17: visitors walking the layout live
-const agentGeo = new THREE.CapsuleGeometry(0.22, 0.9, 4, 10);
-const coneGeo = new THREE.CircleGeometry(6, 20, -Math.PI / 3, (2 * Math.PI) / 3);
+// D17, D29: the crowd walking the layout live, with every agent behaviour of the simulation
 function startWalk() {
   if (!state.layout) return;
   stopWalk();
-  state.walk = new Walk(state.layout, state.placement, { visitors: 8 });
+  state.walk = new LiveView({ scene, layout: state.layout, placement: state.placement, pieceMeshes,
+    visitors: Math.max(1, Math.min(60, Number(input('walk-n').value) || 10)), windowsEl: $('#windows') });
+  state.walk.conesForAll = input('cones-all').checked;
+  state.walk.linesForAll = input('lines-all').checked;
+  state.walk.speed = state.walkSpeed ?? 1;
+  state.logShown = 0;
+  out('log').innerHTML = '';
   $('[data-act="walk"]').textContent = '■ Stop';
 }
 function stopWalk() {
+  state.walk?.dispose();
   state.walk = null;
-  clear(walkGroup);
   const b = $('[data-act="walk"]');
   if (b) b.textContent = '▶ Walk visitors';
+  renderStatus();
 }
+
+/** The global log of the walking agents (M12 categories). */
+function renderLog() {
+  const w = state.walk;
+  if (!w) return;
+  const log = w.crowd.log, ol = out('log');
+  let from = state.logShown ?? 0;
+  if (from > log.length) { from = 0; ol.innerHTML = ''; }
+  for (let i = Math.max(from, log.length - 200); i < log.length; i++) {
+    const e = log[i], li = document.createElement('li');
+    li.className = `${e.type} cat-${LOG_CATEGORY[e.type] ?? 'rules'}`;
+    li.innerHTML = `<time>${e.t.toFixed(1)}s</time>${esc(e.text)}`;
+    ol.prepend(li);
+  }
+  while (ol.children.length > 300) ol.lastChild.remove();
+  state.logShown = log.length;
+}
+let uiClock = 0;
 function updateWalk(dt) {
   const w = state.walk;
   if (!w) return;
-  for (let i = 0; i < 4; i++) w.step(Math.min(dt, 0.05) * 1.5);
-  while (walkGroup.children.length < w.agents.length * 2) {
-    const body = new THREE.Mesh(agentGeo, new THREE.MeshStandardMaterial({ color: 0xffd166 }));
-    const cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide }));
-    walkGroup.add(body, cone);
-  }
-  w.agents.forEach((a, i) => {
-    const body = walkGroup.children[2 * i], cone = walkGroup.children[2 * i + 1];
-    body.visible = cone.visible = !a.gone;
-    body.position.copy(P(a.pos[0], a.pos[1], 0.67));
-    cone.position.copy(P(a.pos[0], a.pos[1], 0.05));
-    cone.rotation.set(-Math.PI / 2, 0, a.gaze);
-  });
+  w.update(dt);
+  uiClock += dt;
+  if (uiClock > 0.25) { uiClock = 0; w.uiTick(); renderLog(); renderStatus(); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,6 +518,7 @@ function setTab(name) {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button, [data-site]');
   if (!t) return;
+  if (t.dataset.winClose) return state.walk?.closeWindow(t.dataset.winClose);
   if (t.dataset.tab) return setTab(t.dataset.tab);
   if (t.dataset.site) return setSite(state.sites[Number(t.dataset.site)]);
   if (t.dataset.heat) { state.heat = t.dataset.heat; return updateHeat(); }
@@ -537,6 +558,14 @@ document.addEventListener('click', (e) => {
     case 'emerge': emergeLayout(); break;
     case 'quick': stopWalk(); quickLayout(); break;
     case 'walk': if (state.walk) stopWalk(); else startWalk(); break;
+    case 'walk-add-visitor': if (!state.walk) startWalk(); state.walk.addVisitor(); break;
+    case 'walk-add-staff': if (!state.walk) startWalk(); state.walk.addStaff(); break;
+    case 'walk-pause': if (state.walk) { state.walk.paused = !state.walk.paused; t.textContent = state.walk.paused ? '▶' : '⏸'; t.classList.toggle('on', state.walk.paused); } break;
+    case 'walk-speed':
+      state.walkSpeed = (state.walkSpeed ?? 1) >= 4 ? 1 : (state.walkSpeed ?? 1) * 2;
+      t.textContent = `×${state.walkSpeed}`; t.classList.toggle('on', state.walkSpeed > 1);
+      if (state.walk) state.walk.speed = state.walkSpeed;
+      break;
     case 'export-obj': exportAs('obj'); break;
     case 'export-3dm': exportAs('3dm'); break;
     case 'export-dxf': exportAs('dxf'); break;
@@ -556,6 +585,9 @@ document.addEventListener('change', async (e) => {
     renderProgram(); return programChanged();
   }
   if (t === input('title')) { pi.title = t.value; return renderStatus(); }
+  if (t === input('cones-all')) { if (state.walk) state.walk.conesForAll = t.checked; return; }
+  if (t === input('lines-all')) { if (state.walk) state.walk.linesForAll = t.checked; return; }
+  if (t.dataset.logFilter) { out('log').classList.toggle(`hide-${t.dataset.logFilter}`, !t.checked); return; }
   if (t === input('narrative')) { pi.narrative = t.checked; return programChanged(); }
   if (t === input('fill-mode') || t === input('fill-seed')) { renderProgram(); return programChanged(); }
   if (t === input('program-file') && t.files[0]) {
@@ -596,8 +628,14 @@ function ray(e) {
 let downAt = null;
 renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4 || !state.picking) return;
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
   ray(e);
+  if (state.walk && !state.picking) {   // M11: click an agent to open its window
+    const id = state.walk.pick(raycaster);
+    if (id) { state.walk.openWindow(id); state.walk.uiTick(); }
+    return;
+  }
+  if (!state.picking) return;
   const hit = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(ground, hit)) return;
   const s = state.site, i = Math.floor(hit.x), j = Math.floor(-hit.z);
@@ -637,6 +675,11 @@ function fitView() {
   labels.setSize(w, h);
 }
 window.addEventListener('resize', fitView);
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input:not([type=checkbox]):not([type=radio]), select, textarea')) return;
+  if (e.key === 'Escape' && state.walk?.wins.length) state.walk.closeWindow(state.walk.wins.at(-1).id);
+  if (e.key === ' ' && state.walk) { e.preventDefault(); $('[data-act="walk-pause"]').click(); }
+});
 new ResizeObserver(fitView).observe($('#drawer'));
 
 // ---------------------------------------------------------------------------------------------
@@ -661,5 +704,10 @@ const clock = new THREE.Clock();
 window.designer = {
   state, setSite, quickLayout, emergeLayout, exportOBJ: () => exportOBJ(state.layout, state.placement),
   exportDXF: () => exportDXF(state.layout, state.placement), export3dm: async () => export3dm(state.layout, state.placement, await loadRhino()),
-  walk: () => state.walk, makeSite,
+  walk: () => state.walk, crowd: () => state.walk?.crowd, makeSite,
+  /** Screen pixel of plan point (x, y) at height h, e.g. to click it from a test. */
+  screenOf(x, y, h = 0) {
+    const v = P(x, y, h).project(camera), r = renderer.domElement.getBoundingClientRect();
+    return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+  },
 };

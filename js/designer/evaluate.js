@@ -4,6 +4,8 @@
 
 import * as X from '../exploration.js';
 import { Explorer } from '../explorer.js';
+import { Crowd } from './crowd.js';
+import { footprintDistance } from './geometry.js';
 import { rng } from './program.js';
 import { edgeKey } from './sites.js';
 
@@ -47,15 +49,20 @@ export function simWalls(layout) {
   return new X.Walls(0, 0, nx, ny, blockE, blockN, room, doorEdges);
 }
 
-/** Cells nobody can walk on: the footprints of free-standing pieces (plus 0.2 m). */
+/**
+ * Cells visitors keep off: everything within KEEP_CLEAR of a free-standing piece's footprint, just
+ * outside its 1 m guard ring (PROXIMITY_RULES.md P6), so walking past never sets off the guard.
+ */
+export const KEEP_CLEAR = 1.2;
 function obstacleMask(walls, placed) {
   const out = new Uint8Array(walls.nx * walls.ny);
   for (const p of placed) {
     if (p.wall) continue;
-    const r = Math.max(p.w, p.d) / 2 + 0.2;
+    const r = Math.max(p.w, p.d) / 2 + KEEP_CLEAR + 0.5;
     for (let j = Math.floor((p.y - r) * SUB); j <= Math.floor((p.y + r) * SUB); j++) {
       for (let i = Math.floor((p.x - r) * SUB); i <= Math.floor((p.x + r) * SUB); i++) {
-        if (i >= 0 && j >= 0 && i < walls.nx && j < walls.ny) out[j * walls.nx + i] = 1;
+        if (i < 0 || j < 0 || i >= walls.nx || j >= walls.ny) continue;
+        if (footprintDistance([(i + 0.5) / SUB, (j + 0.5) / SUB], p) < KEEP_CLEAR) out[j * walls.nx + i] = 1;
       }
     }
   }
@@ -72,7 +79,8 @@ export function visitorSetup(layout, placement) {
   for (const p of placement.placed) {
     if (p.kind === 'screen') screens.set(p.id, { xy: [p.x, p.y], forward: [Math.cos(p.rot), Math.sin(p.rot)] });
     else artworks.set(p.id, [p.x, p.y]);
-    viewRadius.set(p.id, Math.max(X.VIEW_DISTANCE, Math.max(p.w, p.d) / 2 + 1.2));
+    // E9: viewing circles stay clear of the 1 m guard ring, also at the corners of large pieces.
+    viewRadius.set(p.id, p.wall ? X.VIEW_DISTANCE : Math.max(X.VIEW_DISTANCE, Math.hypot(p.w, p.d) / 2 + KEEP_CLEAR + 0.1));
   }
   // D15: popular pieces draw everyone a little more (taste × 0.4 + 0.3 × priority).
   const popularity = new Map(placement.placed.map((p) => [p.id, 0.4 + 0.3 * p.priority]));
@@ -82,129 +90,34 @@ export function visitorSetup(layout, placement) {
   const narrativeIdx = new Map(layout.galleries.map((g) => [g.id, g.index]));
   const newVisitor = (id, r, emit) => new Explorer({ id, walls, artworks, screens, rng: r, start, exit, exitRoom, obstacles,
     viewRadius, popularity, keepoutIds, emit });
-  return { walls, start, exit, newVisitor, narrativeIdx };
+  return { walls, start, exit, newVisitor, narrativeIdx, obstacles, artworks, screens };
 }
 
 /**
- * D15: walk `visitors` simulated visitors through run 1 (explore) and run 2 (interest route).
- * Returns per-piece, per-gallery and per-cell records.
+ * D15: walk `visitors` simulated visitors through run 1 (explore) and run 2 (interest route), with
+ * every agent behaviour of the simulation (js/designer/crowd.js): personal space, staff and artwork
+ * calls, screens, place memory. Returns per-piece, per-gallery and per-cell records.
  */
 export function evaluate(layout, placement, { visitors = 6, seed = 1, onProgress = null } = {}) {
-  const r = rng(seed);
-  const { walls, start, newVisitor, narrativeIdx } = visitorSetup(layout, placement);
-
-  const piece = new Map(placement.placed.map((p) => [p.id, { firstSeen: [], viewTime: 0, interest: 0, memory: 0, peakCrowd: 0 }]));
-  const seenHeat = new Float32Array(walls.nx * walls.ny), walkHeat = new Float32Array(walls.nx * walls.ny);
-  const gallery = layout.galleries.map(() => ({ entries: 0, memory: 0 }));
-  let inversions = 0, run1Time = 0, finished = 0, trapped = 0;
-
-  const agents = Array.from({ length: visitors }, (_, n) => {
-    const ex = newVisitor(`v${n}`, r);
-    return { ex, n, pos: [...start], heading: 0, wps: [], pause: 0, clock: 0, t0: n * START_EVERY, done: false,
-      speed: 0.8 + 0.4 * r(), firstEntry: new Map(), lastRoom: null, run1End: null, run2Start: null, seen: new Set(),
-      anchor: [...start], anchorT: n * START_EVERY };
-  });
-  const insideDir = (() => { // the first heading points into the building
-    const i = Math.floor(start[0]), j = Math.floor(start[1]), { site } = layout;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const ii = i + dx, jj = j + dy;
-      if (ii >= 0 && jj >= 0 && ii < site.nx && jj < site.ny && site.mask[jj * site.nx + ii]) return Math.atan2(dy, dx);
-    }
-    return 0;
-  })();
-
-  let t = 0;
+  const crowd = new Crowd(layout, placement, { seed, visitors, every: START_EVERY, revisitGap: REVISIT_GAP,
+    limits: { run1: RUN1_LIMIT, run2: RUN2_LIMIT } });
   const tEnd = START_EVERY * visitors + RUN1_LIMIT + RUN2_LIMIT + REVISIT_GAP;
-  let crowdClock = 0;
-  while (t < tEnd && finished < visitors) {
-    t += DT;
-    for (const a of agents) {
-      if (a.done || t < a.t0) continue;
-      const { ex } = a;
-      if (!a.started) {
-        a.started = true; a.heading = insideDir;
-        ex.runStart = t; ex.look(a.pos, a.heading, 0, t);
-        const res = ex.next(a.pos, a.heading, t); a.wps = res.waypoints.slice(); a.pause = res.dwell;
-      }
-      // move
-      if (a.pause > 0) a.pause -= DT;
-      else if (a.wps.length) {
-        let rem = a.speed * DT;
-        while (rem > 0 && a.wps.length) {
-          const dx = a.wps[0][0] - a.pos[0], dy = a.wps[0][1] - a.pos[1], d = Math.hypot(dx, dy);
-          if (d > 1e-9) a.heading = Math.atan2(dy, dx);
-          if (d <= rem) { a.pos = a.wps.shift(); rem -= d; } else { a.pos = [a.pos[0] + (dx / d) * rem, a.pos[1] + (dy / d) * rem]; rem = 0; }
-        }
-      } else {
-        const res = ex.next(a.pos, a.heading, t); a.wps = res.waypoints.slice(); a.pause = res.dwell;
-      }
-      // D16: a visitor that has not moved 0.5 m in 30 s (pauses aside) is trapped by the layout.
-      if (a.pause <= 0 && Math.hypot(a.pos[0] - a.anchor[0], a.pos[1] - a.anchor[1]) > 0.5) { a.anchor = [...a.pos]; a.anchorT = t; }
-      else if (a.pause > 0) a.anchorT = t;
-      if (t - a.anchorT > TRAPPED_S) {
-        trapped++;
-        if (a.run1End === null) { a.run1End = t; run1Time += t - a.t0; }
-        a.done = true; finished++; continue;
-      }
-      // run boundaries: leaving through the exit ends a run; run 2 starts back at the entrance later
-      if (ex.phase === 'reset' && ex.run === 1 && a.run1End === null) {
-        a.run1End = t; run1Time += t - a.t0;
-        for (const [id, s] of piece) s.memory += ex.landmarkStrength(id, t) / visitors;
-        for (const g of layout.galleries) gallery[g.index].memory += ex.roomStrength(g.id, t) / visitors;
-        a.pos = [...start]; a.wps = []; a.pause = REVISIT_GAP;   // a later visit
-      } else if (ex.phase === 'reset' && ex.run >= 2) { a.done = true; finished++; continue; }
-      if (ex.run === 1 && t - a.t0 > RUN1_LIMIT && a.run1End === null) { ex.finishExploring(); }
-      if (ex.run === 2 && a.run2Start === null) {
-        a.run2Start = t;
-        for (const s of ex.stops) if (piece.has(s.id)) piece.get(s.id).interest += 1 / visitors;
-      }
-      if (a.run2Start !== null && t - a.run2Start > RUN2_LIMIT) { a.done = true; finished++; continue; }
-      // look
-      a.clock += DT;
-      if (a.clock >= LOOK_EVERY) {
-        a.clock -= LOOK_EVERY;
-        const gaze = a.pause > 0 || !a.wps.length ? a.heading + Math.sin(t * 2.5) : a.heading;
-        const o = ex.look(a.pos, gaze, LOOK_EVERY, t);
-        for (const k of o.visible) seenHeat[k] += LOOK_EVERY;
-        walkHeat[walls.cellOf(a.pos)] += LOOK_EVERY;
-        for (const id of o.inView) {
-          const s = piece.get(id);
-          if (!s) continue;
-          s.viewTime += LOOK_EVERY / visitors;
-          if (ex.run === 1 && !a.seen.has(id)) { a.seen.add(id); s.firstSeen.push(t - a.t0); }
-        }
-        const room = walls.room[walls.cellOf(a.pos)];
-        if (room && room !== a.lastRoom) {
-          a.lastRoom = room;
-          const gi = narrativeIdx.get(room);
-          gallery[gi].entries++;
-          if (ex.run === 1 && !a.firstEntry.has(gi)) a.firstEntry.set(gi, t);
-        }
-        if (o.replan) { const res = ex.next(a.pos, a.heading, t); a.wps = res.waypoints.slice(); a.pause = res.dwell; }
-      }
-    }
-    // crowding near the pieces that matter most
-    crowdClock += DT;
-    if (crowdClock >= 1) {
-      crowdClock = 0;
-      for (const p of placement.placed) {
-        if (p.priority < 4) continue;
-        const n = agents.filter((a) => a.started && !a.done && Math.hypot(a.pos[0] - p.x, a.pos[1] - p.y) <= CROWD_R).length;
-        const s = piece.get(p.id);
-        s.peakCrowd = Math.max(s.peakCrowd, n);
-      }
-    }
-    if (onProgress && Math.round(t / DT) % 2000 === 0) onProgress(t / tEnd);
+  let n = 0;
+  while (crowd.t < tEnd && !crowd.done) {
+    crowd.step(DT);
+    if (onProgress && ++n % 2000 === 0) onProgress(crowd.t / tEnd);
   }
-  for (const a of agents) {
-    // D16: narrative order of first entries in run 1 (pairs entered out of order)
-    const order = [...a.firstEntry].sort((x, y) => x[1] - y[1]).map(([gi]) => gi);
-    for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) if (order[i] > order[j]) inversions++;
-  }
+  const st = crowd.stats;
+  const ran = Math.max(1, st.run1Done);
+  const piece = new Map([...st.piece].map(([id, s]) => [id, {
+    ...s, viewTime: s.viewTime / visitors, interest: s.interest / visitors, memory: s.memory / ran,
+  }]));
   return {
-    walls, piece, gallery, seenHeat, walkHeat,
-    narrativeViolations: layout.program.narrative ? inversions / visitors : 0,
-    meanRun1: run1Time / visitors, simulatedSeconds: t, trapped,
+    walls: crowd.walls, piece, gallery: st.gallery.map((g) => ({ entries: g.entries, memory: g.memory / ran })),
+    seenHeat: st.seenHeat, walkHeat: st.walkHeat,
+    narrativeViolations: layout.program.narrative ? st.inversions / visitors : 0,
+    meanRun1: st.run1Time / ran, simulatedSeconds: crowd.t, trapped: st.trapped,
+    calls: st.calls / visitors, stopSeconds: st.stopTime / visitors, screenOn: st.screenOn,
   };
 }
 
@@ -236,6 +149,9 @@ export function score(layout, placement, ev) {
     crowding: 5 * crowded,
     missingLinks: 15 * layout.missing.length,
     trapped: 10 * ev.trapped,
+    // D16: artwork calls a layout provokes, and time visitors spend stopped for personal space
+    calls: 3 * (ev.calls ?? 0),
+    congestion: Math.min(10, 0.25 * Math.max(0, (ev.stopSeconds ?? 0) - 10)),
   };
   const total = base - Object.values(penalties).reduce((a, b) => a + b, 0);
   return { total, base, penalties, rows };

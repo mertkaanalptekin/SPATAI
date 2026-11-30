@@ -31,6 +31,7 @@
       <button role="tab" data-tab="program" aria-selected="false"><b>2</b> Program</button>
       <button role="tab" data-tab="emerge" aria-selected="false"><b>3</b> Emerge</button>
       <button role="tab" data-tab="export" aria-selected="false"><b>4</b> Export</button>
+      <button role="tab" data-tab="log" aria-selected="false">Log</button>
       <button class="caret-btn" data-act="collapse" aria-expanded="true" title="Show / hide the panel"><span class="caret">▾</span></button>
     </div>
 
@@ -98,8 +99,21 @@
         <span class="seg" role="group" aria-label="Heatmap">
           <button data-heat="none" class="on">Plan</button><button data-heat="seen">Looked at</button><button data-heat="walk">Walked</button>
         </span>
-        <button data-act="walk">▶ Walk visitors</button>
       </div>
+      <h3>Walk the layout <span class="rel">every agent behaviour of the simulation (D22-D29)</span></h3>
+      <div class="row walk-row">
+        <button class="primary" data-act="walk">▶ Walk visitors</button>
+        <label class="field narrow">Visitors <input type="number" data-in="walk-n" value="10" min="1" max="60"></label>
+        <button data-act="walk-add-visitor" title="A visitor arrives at the entrance">＋ Visitor</button>
+        <button data-act="walk-add-staff" title="A staff member takes a post">＋ Staff</button>
+        <button class="icon" data-act="walk-pause" title="Pause / resume (Space)" aria-label="Pause">⏸</button>
+        <button class="icon speed" data-act="walk-speed" title="Speed: ×1, ×2, ×4" aria-label="Speed">×1</button>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" data-in="cones-all"> Vision cones for everyone</label>
+        <label class="chk"><input type="checkbox" data-in="lines-all"> Movement lines for everyone</label>
+      </div>
+      <p class="hint">Click a visitor or a staff member for its window: its movement, run, memory and activity. The newest visitor window also draws that visitor's own map: fog, trail, misremembered places and route.</p>
       <details class="more" open><summary>Pieces: perception against priority</summary><div data-out="pieces-result"></div></details>
       <details class="more"><summary>Galleries</summary><div data-out="galleries-result"></div></details>
     </div>
@@ -116,7 +130,20 @@
       <h3>Layers <span class="rel">AIA CAD Layer Guidelines / US NCS</span></h3>
       <table class="layers" data-out="layers"></table>
     </div>
+    <div class="pane log-pane" data-pane="log" hidden>
+      <p class="hint">What the walking agents do: rules (screens, arrivals), proximity (personal space, artwork calls), location (galleries entered), movement (toward, away from, around) and exploration (discoveries, runs, memory).</p>
+      <div class="log-filters" role="group" aria-label="Show in the log">
+        <label class="chk"><input type="checkbox" data-log-filter="rules" checked> Rules</label>
+        <label class="chk"><input type="checkbox" data-log-filter="proximity" checked> Proximity</label>
+        <label class="chk"><input type="checkbox" data-log-filter="location" checked> Location</label>
+        <label class="chk"><input type="checkbox" data-log-filter="movement"> Movement</label>
+        <label class="chk"><input type="checkbox" data-log-filter="exploration" checked> Exploration</label>
+      </div>
+      <ol id="log" class="hide-movement" data-out="log"></ol>
+    </div>
   </aside>
+
+  <div id="windows" aria-live="polite"></div>
 
   <footer id="statusbar"><span data-out="status"></span></footer>
   <div id="hover-tip" role="status"></div>

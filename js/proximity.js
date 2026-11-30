@@ -115,12 +115,30 @@ export function stepBackPoint(plan, artwork, visitor, to = STEP_BACK_TO_M) {
 const m1 = (x) => x.toFixed(1);
 
 /**
+ * The exhibition's side of the guard (PROXIMITY_RULES.md P6-P8): what ArtworkGuard needs to know
+ * about agents, artworks and walking. Other buildings (docs/DESIGNER.md) provide their own.
+ */
+export function planAdapter(plan, world) {
+  const v = (id) => world.visitors.get(id);
+  return {
+    has: (id) => world.visitors.has(id),
+    breaches: () => artworkBreaches(plan, world),
+    distToArtwork: (vid, art) => v(vid).position.distanceTo(plan.artworks.get(art)),
+    agentDistance: (a, b) => v(a).position.distanceTo(v(b).position),
+    nearestStaff: (vid, exclude) => nearestStaff(plan, world, v(vid).position, exclude),
+    approachPoint: (sid, vid) => approachPoint(plan, v(sid).position, v(vid).position),
+    stepBackPoint: (art, vid) => stepBackPoint(plan, art, v(vid).position),
+  };
+}
+
+/**
  * One call per visitor in breach: waiting → dispatched → stepping → closed.
  * update() reads the world and returns orders for the page to carry out:
- *   goTo:     staffId → Location to walk to (the approach point)
+ *   goTo:     staffId → point to walk to (the approach point)
  *   release:  staff whose call ended, to send back to their post
- *   stepBack: visitorId → Location to step back to
+ *   stepBack: visitorId → point to step back to
  *   events:   [{ text, agents }] for the event log and the agents' own logs
+ * update(plan, world) is the exhibition's; step(adapter) works for any building.
  */
 export class ArtworkGuard {
   constructor() { this.calls = new Map(); }
@@ -134,26 +152,26 @@ export class ArtworkGuard {
     return out;
   }
 
-  update(plan, world) {
+  update(plan, world) { return this.step(planAdapter(plan, world)); }
+
+  step(w) {
     const goTo = new Map(), release = [], stepBack = new Map(), events = [];
     const close = (vid, c, text) => { if (text) events.push({ text, agents: [vid, c.staff].filter(Boolean) }); if (c.staff) release.push(c.staff); this.calls.delete(vid); };
 
     for (const [vid, c] of this.calls) {
-      if (!world.visitors.has(vid)) close(vid, c, '');
-      else if (c.staff && !world.visitors.has(c.staff)) { c.staff = null; c.phase = 'waiting'; }
+      if (!w.has(vid)) close(vid, c, '');
+      else if (c.staff && !w.has(c.staff)) { c.staff = null; c.phase = 'waiting'; }
     }
-    for (const b of artworkBreaches(plan, world)) {
+    for (const b of w.breaches()) {
       if (!this.calls.has(b.visitor)) this.calls.set(b.visitor, { artwork: b.artwork, staff: null, phase: 'waiting', fresh: b.distance });
     }
 
     // Most urgent first: the visitor closest to their artwork gets the free staff (P7).
-    const order = [...this.calls].map(([vid, c]) => [world.visitors.get(vid).position.distanceTo(plan.artworks.get(c.artwork)), vid])
+    const order = [...this.calls].map(([vid, c]) => [w.distToArtwork(vid, c.artwork), vid])
       .sort((a, b) => (tupleLess(a, b) ? -1 : tupleLess(b, a) ? 1 : 0)).map(([, vid]) => vid);
     for (const vid of order) {
       const c = this.calls.get(vid);
-      const v = world.visitors.get(vid);
-      const art = plan.artworks.get(c.artwork);
-      const dArt = v.position.distanceTo(art);
+      const dArt = w.distToArtwork(vid, c.artwork);
       if (c.phase !== 'stepping' && dArt >= ARTWORK_DISTANCE_M - EPSILON) {
         close(vid, c, c.fresh === undefined
           ? `${vid} moved away from ${c.artwork}${c.staff ? ` → ${c.staff} stands down` : ''}`
@@ -162,7 +180,7 @@ export class ArtworkGuard {
       }
       if (c.phase === 'waiting') {
         const busy = this.busyStaff();
-        const staff = nearestStaff(plan, world, v.position, busy);
+        const staff = w.nearestStaff(vid, busy);
         if (staff) { c.staff = staff; c.phase = 'dispatched'; }
         if (c.fresh !== undefined) {
           events.push({ text: `${vid} is ${m1(c.fresh)} m from ${c.artwork} → ${staff ? `${staff} dispatched` : 'no staff free, waiting'}`, agents: [vid, staff].filter(Boolean) });
@@ -172,13 +190,12 @@ export class ArtworkGuard {
         }
       }
       if (c.phase === 'dispatched') {
-        const s = world.visitors.get(c.staff);
-        if (s.position.distanceTo(v.position) <= STAFF_STANDOFF_M + ARRIVED_SLACK_M) {
+        if (w.agentDistance(c.staff, vid) <= STAFF_STANDOFF_M + ARRIVED_SLACK_M) {
           c.phase = 'stepping';
-          c.target = stepBackPoint(plan, c.artwork, v.position);
+          c.target = w.stepBackPoint(c.artwork, vid);
           events.push({ text: `${c.staff} reached ${vid}; ${vid} steps back from ${c.artwork}`, agents: [vid, c.staff] });
         } else {
-          goTo.set(c.staff, approachPoint(plan, s.position, v.position));
+          goTo.set(c.staff, w.approachPoint(c.staff, vid));
         }
       }
       if (c.phase === 'stepping') {

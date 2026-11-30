@@ -175,7 +175,10 @@ The rules are pure functions in `spatai/proximity.py`, ported to `js/proximity.j
    - **Evaluation:** simulated visitors (vision cone, own map, place memory, popularity-weighted interests) walk each layout twice. The score compares each piece's perception (time in view, how often it is chosen as an interest, how well its gallery is remembered) with its priority. It is penalised for trapped visitors, crowding, unplaced pieces and broken narrative.
    - **Selection:** each round tries three variants of the best layout and keeps the best.
 
-   Results show per-piece perception against priority, heatmaps of where visitors looked and walked, and live walking visitors.
+   Results show per-piece perception against priority, and heatmaps of where visitors looked and walked.
+   - **Walk the layout:** the designer runs every agent behaviour of the simulation (D22–D29), in the evaluation and live. Visitors explore and remember with their own minds, keep personal space, set off artwork calls that staff answer, switch screens on, and are tracked moving toward, away from or around things.
+
+     Live, you can add visitors and staff, pause, and run at ×1/×2/×4. Click an agent for its window: movement, run, memory, route and activity. The newest visitor's own map is drawn on the floor, and a Log tab holds the global log with filters.
 4. **Export.**
    - **.obj:** metres, Y up, grouped by layer.
    - **.3dm:** metres, Z up, meshes on layers.

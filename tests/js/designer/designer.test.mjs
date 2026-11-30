@@ -176,3 +176,83 @@ test('D19 3DM via rhino3dm (skipped when rhino3dm is not installed)', async (t) 
   const names = []; for (let i = 0; i < doc.layers().count; i++) names.push(doc.layers().get(i).name);
   for (const [name] of LAYERS) assert.ok(names.includes(name), name);
 });
+
+// --- D22-D29: every agent behaviour of the simulation, in a designed layout -------------------
+import { Crowd } from '../../../js/designer/crowd.js';
+import { footprintDistance } from '../../../js/designer/geometry.js';
+
+const crowdOn = (siteIndex, opts) => {
+  const site = mockSites()[siteIndex];
+  const { L, P } = layoutOn(site);
+  return { L, P, c: new Crowd(L, P, { seed: 2, revisitGap: 20, ...opts }) };
+};
+
+test('D22-D23 visitors explore with their own minds and keep their runs', () => {
+  const { c } = crowdOn(0, { visitors: 2, limits: { run1: 900, run2: 600 } });
+  while (c.t < 1500 && !c.done) c.step(0.1);
+  assert.ok(c.done, 'both visitors finished two runs');
+  assert.equal(c.stats.trapped, 0);
+  const runLines = c.log.filter((e) => e.type === 'run').map((e) => e.text).join('\n');
+  assert.match(runLines, /V1 has mapped the exhibition/);
+  assert.match(runLines, /V1 starts run 2: /);
+  assert.ok(c.log.some((e) => e.type === 'enter' && /V1 entered G2/.test(e.text)), 'galleries entered are logged');
+});
+
+test('D24-D25 staff stand at posts out of the way; personal space stops and walks on', () => {
+  const { c } = crowdOn(1, { visitors: 8 });
+  const staff = c.agents.filter((a) => a.role === 'staff');
+  assert.ok(staff.length >= 1 && staff.length <= 4);
+  for (const s of staff) assert.ok(c.walls.room[c.walls.cellOf(s.post)], 'posts are inside a gallery');
+  while (c.t < 200) c.step(0.1);
+  assert.ok(c.log.some((e) => /stops: 0\.\d\d m from/.test(e.text)), 'someone stopped for personal space');
+  assert.ok(c.log.some((e) => / walks on$/.test(e.text)));
+  for (const a of c.agents) for (const b of c.agents) {
+    if (a === b || !c.active(a) || !c.active(b)) continue;
+    assert.ok(Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]) > 0.2, `${a.id} and ${b.id} do not overlap`);
+  }
+});
+
+test('D26 an artwork breach brings the nearest staff; the visitor steps back', () => {
+  const { c, P } = crowdOn(3, { visitors: 1 });
+  c.step(0.1);
+  const v = c.agents.find((a) => a.role === 'visitor');
+  const piece = P.placed.find((p) => !p.wall);
+  // put the visitor 0.6 m from the footprint and keep it there
+  const dir = [1, 0];
+  let q = [piece.x, piece.y];
+  for (let t = 0; t < 10 && footprintDistance(q, piece) < 0.6; t += 0.05) q = [piece.x + dir[0] * t, piece.y + dir[1] * t];
+  v.pos = q; v.wps = []; v.pause = 1000;
+  for (let i = 0; i < 4 && !c.guard.calls.size; i++) c.step(0.1);
+  assert.equal(c.guard.calls.size, 1);
+  assert.match(c.log.at(-1).text + c.log.map((e) => e.text).join('|'), /dispatched/);
+  for (let i = 0; i < 1500 && c.guard.calls.size; i++) c.step(0.1);
+  assert.equal(c.guard.calls.size, 0, 'the call closed');
+  assert.ok(footprintDistance(v.pos, piece) >= 1.4, `the visitor stepped back (${footprintDistance(v.pos, piece).toFixed(2)} m)`);
+  assert.ok(c.log.some((e) => /returns to post/.test(e.text)));
+});
+
+test('D27 screens: on with a visitor within 2.5 m in their gallery, off 3 s after', () => {
+  const { c } = crowdOn(0, { visitors: 1 });
+  c.step(0.1);
+  const v = c.agents.find((a) => a.role === 'visitor');
+  const s = c.screens[0];
+  const p = s.piece, q = [p.x + Math.cos(p.rot) * 1.5, p.y + Math.sin(p.rot) * 1.5];
+  v.pos = q; v.wps = []; v.pause = 1000;
+  for (let i = 0; i < 5; i++) c.step(0.1);
+  assert.ok(s.on, 'on');
+  v.pos = [...c.setup.start]; v.room = null;
+  for (let i = 0; i < 20; i++) c.step(0.1);
+  assert.ok(s.on, 'still on during the standby');
+  for (let i = 0; i < 20; i++) c.step(0.1);
+  assert.ok(!s.on, 'off after 3 s');
+  assert.ok(c.log.some((e) => e.type === 'rule' && /turns ON/.test(e.text)) && c.log.some((e) => e.type === 'off'));
+});
+
+test('D28 movement prepositions are tracked and logged', () => {
+  const { c } = crowdOn(2, { visitors: 4 });
+  while (c.t < 150) c.step(0.1);
+  const moves = c.log.filter((e) => e.type === 'move').map((e) => e.text);
+  assert.ok(moves.some((t) => /walks toward/.test(t)));
+  assert.ok(moves.length > 10);
+  assert.ok(!moves.some((t) => /\bP\d+\b/.test(t)), 'pieces are named, not numbered');
+});

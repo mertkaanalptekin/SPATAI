@@ -80,6 +80,15 @@ export function pieceCorners(p) {
     p.x + (ax[0] * u * p.w) / 2 + (fw[0] * v * p.d) / 2, p.y + (ax[1] * u * p.w) / 2 + (fw[1] * v * p.d) / 2]);
 }
 
+/** Distance from point p to a piece's footprint (0 inside). */
+export function footprintDistance(p, piece) {
+  const c = Math.cos(piece.rot), s = Math.sin(piece.rot);
+  const dx = p[0] - piece.x, dy = p[1] - piece.y;
+  const along = dx * c + dy * s, across = -dx * s + dy * c;   // depth runs along `rot`, width across it
+  const ex = Math.max(0, Math.abs(across) - piece.w / 2), ey = Math.max(0, Math.abs(along) - piece.d / 2);
+  return Math.sqrt(ex * ex + ey * ey);
+}
+
 /** Bottom and top heights of a piece: wall pieces hang centred at eye level, others stand on the floor. */
 export function pieceHeights(p) {
   if (!KINDS[p.kind].wall) return [0, p.h];

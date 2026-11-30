@@ -88,7 +88,8 @@ This lives on the branch `claude/exhibition-designer`; the simulation stays on `
 - **D13. Placing pieces**, by priority, highest first:
   - Wall pieces go on the straight wall runs that keep 0.6 m clear of doors and of other pieces. The best run is the one facing the entry door, so the most important piece is what a visitor sees on entering.
   - Free-standing pieces go on cells clear of walls (0.8 m), doors (2 m) and other pieces by their clearance. In a tight gallery the clearances relax in steps, down to 0.2 m from walls and 1 m from doors. In a dedicated gallery, the piece sits on the entry axis at the viewing distance; otherwise as far from walls and other pieces as possible.
-  - A piece that does not fit is reported as unplaced, and its gallery's target grows on the next round.
+  - A free-standing piece only goes where a walkable passage, clear of every piece's 1.2 m keep-clear zone, still joins all the gallery's doors.
+  - A piece that does not fit makes its gallery's target grow by 25% and the layout re-grow from its current cells, up to three times (for a quick layout and for every emergence candidate). A piece that still does not fit is reported as unplaced.
 - **D14. Emergence loop.**
   - **Round 1:** grow, place and evaluate one layout.
   - **Each later round:** make three variants of the best layout so far, evaluate them, and keep the best layout seen. The variants:
@@ -100,11 +101,11 @@ This lives on the branch `claude/exhibition-designer`; the simulation stays on `
 
 ## Perception (D15–D17)
 
-- **D15. Evaluation.** Simulated visitors walk each layout with the simulation's own mind (`js/explorer.js`: vision cone, own map, place memory), using simple kinematics and no proximity rules.
+- **D15. Evaluation.** Simulated visitors walk each layout with every agent behaviour of the simulation (D22–D28): the simulation's own mind (`js/explorer.js`: vision cone, own map, place memory), personal space, staff and artwork calls, and screens.
   - They enter 8 s apart.
-  - Free-standing pieces are obstacles with a 1.2 m keep-out; paintings and screens on walls are walked past.
+  - Visitors keep 1.2 m clear of free-standing pieces' footprints; paintings and screens on walls are walked past.
   - A piece's popularity raises everyone's taste for it: taste × (0.4 + 0.3 × priority). Famous pieces draw visitors, which the simulation's E7 taste alone does not model.
-  - Viewing distance is max(1.5 m, half the piece's size + 1.2 m).
+  - Viewing distance is 1.5 m for wall pieces; for free-standing pieces, max(1.5 m, half the footprint's diagonal + 1.3 m), so viewing circles stay clear of the guard ring.
   - Between run 1 and run 2 the visitor is away for 120 s, so place memory fades (PLACE_MEMORY.md).
  Each visitor does run 1 (explore) and run 2 (interest route). Recorded per piece:
   - time to first sight;
@@ -127,12 +128,64 @@ This lives on the branch `claude/exhibition-designer`; the simulation stays on `
   - 10 per unplaced piece;
   - 5 per priority-4+ piece crowded by more than 4 visitors at once;
   - 10 per visitor trapped by the layout (no movement for 30 s outside a pause);
-  - 15 per narrative link that could not be made (D12).
+  - 15 per narrative link that could not be made (D12);
+  - 3 per artwork call per visitor (D26);
+  - congestion: 0.25 per second of personal-space stops per visitor beyond 10 s, at most 10 (D25).
 - **D17. Results view.**
   - A per-piece table: priority, perception, expected, view time, interest rate, memory.
   - The score and its breakdown.
   - Heatmaps of where visitors looked and walked.
   - A button that walks visitors through the layout live, with vision cones.
+
+## Every agent behaviour of the simulation (D22–D29)
+
+The designer's visitors and staff behave as in the simulation. Both the evaluation (D15) and the live view use one crowd engine (`js/designer/crowd.js`), so what you watch is what is scored.
+
+- **D22. Visitors.** Each visitor has the simulation's mind (`js/explorer.js`):
+  - a vision cone and near sense, and its own map (EXPLORATION.md E1–E3);
+  - exploring on run 1, then an interest route (E5–E10);
+  - place memory: fading, forgetting and mixing up (PLACE_MEMORY.md PM1–PM8).
+
+  Visitors enter at the entrance 8 s apart (4 s in the live view).
+- **D23. Runs.**
+  - After leaving through the exit, a visitor is away (off the floor) for 120 s (20 s in the live view), then comes back for run 2. Leaving after run 2 is for good.
+  - A visitor that cannot move for 30 s outside a pause, a stop or a guard order is *trapped by the layout* and leaves. The score counts it (D16).
+- **D24. Staff.** One staff member per three galleries (1–4), and more can be added in the live view.
+  - **Posts:** in every third gallery from the second. A post is about 0.8 m from a wall, as far as possible from the doors and the line between them, and 1.5 m clear of pieces.
+  - **Knowledge:** staff know the building and walk on the whole floor.
+  - **Giving way:** an idle staff member that a visitor has been stopped for (more than 1 s) steps 1.2 m aside, then returns to the post 8 s later.
+- **D25. Personal space** (PROXIMITY_RULES.md P2–P5):
+  - an agent closer than 1 m to another and closing in faster stops, and walks on when clear;
+  - after 2 s it plans around the other (keeping 1.4 m on its side), side-stepping if even the new path closes in;
+  - staff on a call and visitors stepping back are exempt.
+  - **Physical limits:** agents keep from overlapping, walls are solid (moves slide along them), and an agent that makes no progress for 2 s while trying to walk plans around the nearest agent.
+- **D26. Artwork calls** (P6–P9), run by the simulation's `ArtworkGuard` through an adapter for designed buildings.
+  - **Breach:** a visitor closer than 1 m to the *footprint* of a free-standing piece.
+  - **Response:** the nearest free staff member by walking distance comes to 1.3 m from the visitor, and the visitor steps back to 1.6 m clear of the footprint. A visitor who leaves first cancels the call. The most urgent breach is served first.
+  - **Keep-clear:** visitors plan 1.2 m clear of free-standing footprints, so walking past does not set the guard off.
+- **D27. Screens.** A screen turns ON when a visitor is within 2.5 m of it in its gallery, with fewer than 20 visitors in that gallery. It turns OFF 3 s after that stops being true.
+- **D28. Logs and movement.** Every agent keeps an activity log, and there is a global log. The categories are those of the simulation (MOVEMENT_PREPOSITIONS.md M12):
+  - rules: screens, arrivals and departures;
+  - proximity: stops, walks on, giving way, calls;
+  - location: galleries entered;
+  - movement: toward, away from, around, tracked as in M1–M6;
+  - exploration: discoveries, runs, forgetting, mix-ups, searches.
+
+  Pieces are named in log lines.
+- **D29. Live view.** *Walk visitors* runs the crowd in the 3D view, with a visitor count, *＋ Visitor*, *＋ Staff*, pause (Space) and a speed of ×1, ×2 or ×4. It shows:
+  - agents with labels carrying their main movement relation (M10);
+  - personal-space rings on stopped agents;
+  - a red ring around a piece with an open call and a dashed line from its staff member to the visitor;
+  - screens lit while ON;
+  - vision cones and movement lines for agents with an open window, or for everyone (two options).
+
+  Clicking an agent opens its window (up to three; Esc closes the newest). The window shows:
+  - its gallery and state;
+  - its movement relations;
+  - for visitors: run, phase, share seen, galleries and pieces found, memory, and the route with stops ticked;
+  - its activity.
+
+  The newest visitor window also draws that visitor's own map on the floor: fog where it has not looked, galleries tinted by memory strength, its trail, rings on spotted pieces, misremembered positions joined to the truth, and its route. A **Log** tab holds the global log with category filters (movement off by default). The status bar counts visitors, staff, stopped agents, open calls, screens on, and visitors exploring or on a route.
 
 ## Export (D18–D20)
 
@@ -163,7 +216,7 @@ This lives on the branch `claude/exhibition-designer`; the simulation stays on `
   - **Code:** the designer's core is pure JavaScript in `js/designer/`:
     - `program.js`, `sites.js`, `importers.js`;
     - `layout.js` (growth and doors), `placement.js`;
-    - `evaluate.js`, `emerge.js` (the loop);
+    - `crowd.js` (every agent behaviour, D22–D28), `evaluate.js`, `emerge.js` (the loop), `live.js` (the live view, D29);
     - `export-obj.js`, `export-dxf.js`, `export-3dm.js`.
 
     The page is `designer.html` with `js/designer/app.js`. The evaluation reuses `js/exploration.js`, `js/memory.js` and `js/explorer.js` from the simulation, which stay parity-tested against Python. The designer itself is JavaScript-only.

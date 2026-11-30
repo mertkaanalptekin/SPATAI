@@ -2,6 +2,9 @@
 
 import { KINDS } from './program.js';
 import { edgeKey } from './sites.js';
+import { footprintDistance } from './geometry.js';
+
+const KEEP_CLEAR = 1.2;    // = evaluate.js: visitors keep this far from free-standing pieces
 
 const WALL_GAP = 0.6;        // metres kept clear beside doors and between wall pieces
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
@@ -34,6 +37,29 @@ export function galleryWalls(site, cells, gi) {
     flush();
   }
   return runs;
+}
+
+/** Whether the 0.5 m points of a gallery, minus the keep-clear zones of `pieces`, join all its doors. */
+function passable(pts, doorPts, pieces) {
+  const free = pts.filter((q) => pieces.every((o) => footprintDistance(q, o) >= KEEP_CLEAR));
+  const key = (q) => `${Math.round(q[0] * 4)},${Math.round(q[1] * 4)}`;
+  const set = new Map(free.map((q) => [key(q), q]));
+  const starts = doorPts.map((d) => {
+    let b = null;
+    for (const q of free) { const dd = hyp(q[0] - d[0], q[1] - d[1]); if (dd <= 1.2 && (!b || dd < b[1])) b = [q, dd]; }
+    return b && b[0];
+  });
+  if (starts.some((x) => !x)) return false;
+  if (starts.length < 2) return true;
+  const seen = new Set([key(starts[0])]), queue = [starts[0]];
+  for (let n = 0; n < queue.length; n++) {
+    const [x, y] = queue[n];
+    for (const [dx, dy] of [[0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]]) {
+      const k2 = key([x + dx, y + dy]);
+      if (set.has(k2) && !seen.has(k2)) { seen.add(k2); queue.push(set.get(k2)); }
+    }
+  }
+  return starts.every((q) => seen.has(key(q)));
 }
 
 const pointOn = (run, t) => (run.axis === 'v' ? [run.at, t] : [t, run.at]);
@@ -131,6 +157,7 @@ export function placePieces(layout) {
       const D = Math.min(5, Math.max(3, Math.max(p.w, p.d, p.h)));
       const target = gal.dedicated && entry ? [entry.centre[0] + entry.inward[0] * (D + R), entry.centre[1] + entry.inward[1] * (D + R)] : null;
       let best = null;
+      const cands = [];
       // Clearances relax in steps when the gallery is tight: walls 0.8 → 0.2 m, doors 2 → 1 m (beyond the piece).
       for (const [wallGap, doorGap] of [[0.8, 2], [0.4, 2], [0.4, 1.2], [0.2, 1]]) {
         for (const q of pts) {
@@ -147,13 +174,20 @@ export function placePieces(layout) {
           }
           if (!ok) continue;
           const s = target ? -hyp(q[0] - target[0], q[1] - target[1]) : clear;
-          if (!best || s > best[1]) best = [q, s];
+          cands.push([q, s]);
         }
+        // D13: best first, but only where a passage still joins every door of the gallery.
+        cands.sort((a, b) => b[1] - a[1]);
+        for (const [q] of cands.slice(0, 80)) {
+          const face = entry ? Math.atan2(entry.centre[1] - q[1], entry.centre[0] - q[0]) : 0;
+          const trial = { x: q[0], y: q[1], rot: face, w: p.w, d: p.d };
+          if (passable(pts, doorPts, [...mine.filter((o) => !o.wall), trial])) { best = [q, face]; break; }
+        }
+        cands.length = 0;
         if (best) break;
       }
       if (!best) { unplaced.push(p.id); continue; }
-      const [x, y] = best[0];
-      const face = entry ? Math.atan2(entry.centre[1] - y, entry.centre[0] - x) : 0;
+      const [[x, y], face] = best;
       const piece = { id: p.id, gallery: gi, x, y, rot: face, w: p.w, d: p.d, h: p.h, kind: p.kind, priority: p.priority, wall: false };
       placed.push(piece); mine.push(piece);
     }

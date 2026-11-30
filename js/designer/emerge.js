@@ -8,10 +8,27 @@ const SHORTFALL = 0.15;     // a piece is under-perceived when it is this far be
 const GROWTH = 1.2;         // D14: target × 1.2 for an under-performing gallery
 const SHRINK = 0.9;         // D14: target × 0.9 for an over-performing low-priority gallery
 
+/**
+ * D13: lay out and place; when a piece does not fit, grow its gallery by 25% and re-grow from the
+ * current cells (up to three times), so a candidate's pieces all have a place when possible.
+ */
+export function layoutAndPlace(site, program, galleries, cells, { seed = 1 } = {}) {
+  const gals = galleries.map((g) => ({ ...g }));
+  const nCells = site.mask.reduce((a, b) => a + b, 0);
+  let layout = buildLayout(site, program, gals, cells), placement = placePieces(layout);
+  for (let k = 0; k < 3 && placement.unplaced.length; k++) {
+    for (const id of placement.unplaced) { const g = gals.find((x) => x.pieceIds.includes(id)); if (g) g.target *= 1.25; }
+    cells = grow(site, gals, { seed: seed + 31 * (k + 1), init: cells, narrative: program.narrative, iterations: 25 * nCells });
+    layout = buildLayout(site, program, gals, cells);
+    placement = placePieces(layout);
+  }
+  return { layout, placement, cells, galleries: gals };
+}
+
 /** One candidate: lay out, place, evaluate (with the same visitors every time), score. */
-function trial(site, program, galleries, cells, { visitors, seed }) {
-  const layout = buildLayout(site, program, galleries.map((g) => ({ ...g })), cells);
-  const placement = placePieces(layout);
+function trial(site, program, galleries, cells0, { visitors, seed }) {
+  const { layout, placement, cells, galleries: gals } = layoutAndPlace(site, program, galleries, cells0, { seed });
+  galleries = gals;
   const evaluation = evaluate(layout, placement, { visitors, seed });
   const result = score(layout, placement, evaluation);
   return { layout, placement, evaluation, result, targets: galleries.map((g) => g.target), cells };
