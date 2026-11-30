@@ -98,11 +98,11 @@ table.layers td:first-child { font-family: ui-monospace, Menlo, monospace; }
 #toolbar .seg button.on { background: rgba(56, 208, 255, .18); color: #c9f3ff; }
 .menu-pop button[role="menuitemradio"]::before { content: ""; position: absolute; left: 9px; top: 9px; width: 11px; height: 11px; border: 1px solid var(--muted); border-radius: 50%; }
 .menu-pop button[role="menuitemradio"].on::before { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 2px #141a22; }
-#props { top: calc(64px + env(safe-area-inset-top, 0px)); left: 10px; width: 280px; padding: 8px 10px; z-index: 6; font-size: 12px; }
+#props { flex: none; max-height: 48%; overflow-y: auto; padding: 4px 2px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); font-size: 12px; }
 #props[hidden] { display: none; }
 #props header { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 #props header .x { margin-left: auto; border: none; background: none; color: var(--muted); font-size: 16px; padding: 0 6px; }
-.props-grid { display: grid; grid-template-columns: 74px 1fr; gap: 4px 8px; align-items: center; }
+.props-grid { display: grid; grid-template-columns: 74px minmax(0, 220px); gap: 4px 8px; align-items: center; }
 .props-grid > span { color: var(--muted); }
 .props-grid input { width: 100%; padding: 2px 5px; font-variant-numeric: tabular-nums; }
 .props-grid .ro { color: var(--text); }
@@ -139,7 +139,7 @@ table.rules td { padding: 2px 4px; border-top: 1px solid var(--border); }
 .win-prox .warn b { color: var(--warn); }
 table.rules td.num { text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {
-  #props { top: auto; bottom: calc(55vh + 20px); width: auto; right: 10px; }
+  #props { max-height: 40%; }
   #north { bottom: calc(55vh + 60px); }
   #scalebar { bottom: calc(55vh + 22px); }
 }

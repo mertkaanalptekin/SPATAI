@@ -58,11 +58,6 @@
     <a class="tb-link" href="index.html" title="The visitor simulation this designer is built on">Simulation ↗</a>
   </header>
 
-  <!-- D32: the Properties palette of the selected piece -->
-  <section id="props" class="panel" hidden aria-label="Properties">
-    <header><b>Properties</b><span class="rel" data-out="props-kind"></span><button class="x" data-act="deselect" aria-label="Close" title="Deselect (Esc)">×</button></header>
-    <div data-out="props"></div>
-  </section>
 
   <div id="scalebar" aria-hidden="true"><i></i><span></span></div>
   <div id="north" aria-hidden="true" title="North"><b>N</b><i></i></div>
@@ -88,6 +83,11 @@
       <button role="tab" data-tab="log" aria-selected="false">Log</button>
       <button class="caret-btn" data-act="collapse" aria-expanded="true" title="Show / hide the panel"><span class="caret">▾</span></button>
     </div>
+      <!-- D32: the Properties palette of the selected piece, docked in the panel -->
+    <section id="props" hidden aria-label="Properties">
+      <header><b>Properties</b><span class="rel" data-out="props-kind"></span><button class="x" data-act="deselect" aria-label="Close" title="Deselect (Esc)">×</button></header>
+      <div data-out="props"></div>
+    </section>
 
     <!-- D1-D4 -->
     <div class="pane" data-pane="site">

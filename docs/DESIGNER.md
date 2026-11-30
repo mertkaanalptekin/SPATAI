@@ -207,7 +207,7 @@ The designer works like the CAD and modelling programs that architects and inter
     - *outside* (not wholly inside one gallery, or within 0.1 m of its walls) and *overlap* (with another piece) turn the piece red and are not allowed: the piece goes back on drop;
     - *passage* (no walkable way left between the gallery's doors, with the keep-clear zones) turns it amber and is allowed with a warning.
   - **Turn:** R and Shift+R turn a free-standing piece by 15°.
-  - **Properties palette:** X, Y, rotation (degrees), width, depth, height (from the model when there is one), priority, footprint and guard-ring areas, and the current issues. Values are applied when allowed.
+  - **Properties palette** (docked at the top of the side panel, so it never covers the drawing): X, Y, rotation (degrees), width, depth, height (from the model when there is one), priority, footprint and guard-ring areas, and the current issues. Values are applied when allowed.
   - **Undo:** Ctrl+Z and Ctrl+Y undo and redo moves, turns, property changes, models and measurements.
   - **Evaluate this layout:** scores the layout as edited, with the same evaluation as D15–D16. After an edit, the score shown is marked as being for the layout before.
   - Editing is off while visitors walk.
